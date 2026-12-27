@@ -13,7 +13,7 @@ defmodule Quicx.MixProject do
       version: @version,
       elixir: "~> 1.17",
       description:
-        "QUIC client and server for Elixir: streams, datagrams, mTLS, 0-RTT and migration. Precompiled NIF backed by Quinn and rustls.",
+        "QUIC for Elixir that feels like OTP: supervised listeners, connections owned by processes, and built-in backpressure.",
       source_url: @source_url,
       homepage_url: @source_url,
       package: [

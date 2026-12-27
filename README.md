@@ -1,10 +1,33 @@
 # Quicx
 
-QUIC for Elixir: encrypted, multiplexed streams and unreliable datagrams over UDP, with OTP-style ownership and backpressure.
+[![Hex version](https://img.shields.io/hexpm/v/quicx.svg)](https://hex.pm/packages/quicx)
+[![Documentation](https://img.shields.io/badge/hex-docs-blue.svg)](https://hexdocs.pm/quicx)
 
-Quicx wraps the Rust [Quinn](https://github.com/quinn-rs/quinn) and [rustls](https://github.com/rustls/rustls) libraries in a precompiled NIF, so most users need no Rust toolchain. Network I/O runs on its own threads, never on BEAM schedulers.
+QUIC for Elixir that feels like OTP: supervised listeners, connections owned by processes, and built-in backpressure.
+
+```elixir
+{:ok, conn} = Quicx.connect("example.com", 4433, alpn: ["my-app/1"])
+{:ok, stream} = Quicx.open_stream(conn, :bidi)
+
+:ok = Quicx.send(stream, "Hello QUIC!", fin: true)
+{:ok, reply} = Quicx.recv(stream, 0)
+```
+
+QUIC gives you many independent streams over one encrypted connection, so a lost packet on one never holds up the others. It also carries unreliable datagrams, and a connection can move to another network without starting over.
+
+Quicx wraps the Rust libraries [Quinn](https://github.com/quinn-rs/quinn) and [rustls](https://github.com/rustls/rustls) in a precompiled NIF, so most users need no Rust toolchain. Network I/O runs on its own threads, never on BEAM schedulers.
 
 Quicx is a transport. HTTP/3, WebTransport and MoQ belong in libraries built on top of it.
+
+## Features
+
+* **Streams:** bidirectional and unidirectional, with priorities, `iodata` writes, resets, delivery confirmation, and exact byte counts when a write only partly succeeds.
+* **Datagrams:** unreliable messages (RFC 9221) with bounded queues.
+* **Backpressure:** passive reads by default, or credit-based active mode for processes that prefer messages.
+* **TLS 1.3:** verification on by default, mutual TLS, certificates per hostname, certificate pinning and live certificate reload.
+* **Fast reconnects:** session resumption, 0-RTT early data and client connection migration.
+* **Resilient listener:** concurrent handshakes with a deadline, a bounded backlog, address validation under load, connection limits, and graceful shutdown.
+* **Tuning and visibility:** CUBIC, BBR or NewReno, connection and handshake statistics, `:telemetry` events, QLOG traces and Wireshark key logs.
 
 ## Installation
 
@@ -30,14 +53,22 @@ On other platforms, [build from source](#building-from-source).
 
 ## Quick start
 
-QUIC always uses TLS, and both sides must agree on an application protocol name (`:alpn`).
+This is a complete echo server and client that you can paste into `iex -S mix`.
+
+QUIC always uses TLS, so create a certificate for local use first:
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 \
+  -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
+  -addext "basicConstraints=critical,CA:FALSE" -keyout key.pem -out cert.pem
+```
 
 ### Server
 
-Implement `Quicx.Listener` and add it to your supervision tree. Each connection runs in its own process. When the callback returns, finished streams are delivered and the connection closes.
+Each connection gets its own process, which runs your `handle_connection/2`:
 
 ```elixir
-defmodule MyApp.EchoHandler do
+defmodule EchoHandler do
   @behaviour Quicx.Listener
 
   @impl true
@@ -63,19 +94,21 @@ end
 
 children = [
   {Quicx.Listener,
-   name: MyApp.QuicListener,
+   name: EchoListener,
    port: 4433,
-   handler: MyApp.EchoHandler,
+   handler: EchoHandler,
    transport: [certfile: "cert.pem", keyfile: "key.pem", alpn: ["echo/1"]]}
 ]
+
+{:ok, _} = Supervisor.start_link(children, strategy: :one_for_one)
 ```
 
-This handler serves one stream at a time. Start a task per stream, or use active mode, to serve them concurrently.
+In an application, add the listener to your own supervision tree. When it stops, for example during a deploy, handlers get time to finish what they are doing.
 
 ### Client
 
 ```elixir
-{:ok, conn} = Quicx.connect("localhost", 4433, cacertfile: "ca.pem", alpn: ["echo/1"])
+{:ok, conn} = Quicx.connect("localhost", 4433, cacertfile: "cert.pem", alpn: ["echo/1"])
 {:ok, stream} = Quicx.open_stream(conn, :bidi)
 
 :ok = Quicx.send(stream, ["Hello ", "QUIC!"], fin: true)
@@ -85,19 +118,31 @@ This handler serves one stream at a time. Start a task per stream, or use active
 :ok = Quicx.close(conn)
 ```
 
-`recv/2` returns the next available chunk, so longer messages can arrive in several pieces. Closing a connection discards data the peer has not received yet, so call `Quicx.drain(conn)` first if you sent something without waiting for a reply. Leave out `:cacertfile` to use the system's trusted roots.
+Good to know:
 
-## Features
-
-* **Streams:** bidirectional and unidirectional, with priorities, `iodata` writes, resets, delivery confirmation, and exact byte counts when a write only partly succeeds.
-* **Datagrams:** unreliable messages (RFC 9221) with bounded queues.
-* **Backpressure:** passive reads by default, or credit-based active mode for processes that prefer messages.
-* **TLS 1.3:** verification on by default, mutual TLS, certificates per hostname, certificate pinning and live certificate reload.
-* **Fast reconnects:** session resumption, 0-RTT early data and client connection migration.
-* **Resilient listener:** concurrent handshakes with a deadline, a bounded backlog, address validation under load, connection limits, and graceful shutdown.
-* **Tuning and visibility:** CUBIC, BBR or NewReno, connection and handshake statistics, `:telemetry` events, QLOG traces and Wireshark key logs.
+* `:alpn` names your application protocol. Both sides must have one in common.
+* Without `:cacertfile`, clients trust the system's root certificates.
+* `recv/2` returns the next available chunk, so a long message can arrive in several pieces.
+* Closing a connection discards data the peer has not received. Call `Quicx.drain(conn)` first if you sent something without waiting for a reply.
 
 ## Common tasks
+
+**Serve streams concurrently.** The handler above takes one stream at a time. To serve up to 16 per connection, run its loop in several processes:
+
+```elixir
+def handle_connection(conn, _arg) do
+  1..16
+  |> Task.async_stream(fn _ -> serve(conn) end, max_concurrency: 16, timeout: :infinity)
+  |> Stream.run()
+end
+
+defp serve(conn) do
+  with {:ok, stream} <- Quicx.accept_stream(conn, :infinity) do
+    echo(stream)
+    serve(conn)
+  end
+end
+```
 
 **Receive messages instead of polling.** Credits limit how much can reach the mailbox:
 
@@ -121,7 +166,7 @@ end
 **Rotate certificates** without dropping connections:
 
 ```elixir
-:ok = Quicx.Listener.reload_certs(MyApp.QuicListener, certfile: "new.pem", keyfile: "new.key")
+:ok = Quicx.Listener.reload_certs(EchoListener, certfile: "new.pem", keyfile: "new.key")
 ```
 
 **Reconnect with 0-RTT.** Early data can be replayed by an attacker, so only send idempotent requests. The listener needs `early_data: true`:
