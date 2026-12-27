@@ -28,7 +28,14 @@ MIX
 export RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH=$PWD/cache
 PATH="$(elixir -e 'IO.write(Path.dirname(:code.which(Mix) |> to_string()) |> Path.join("../../../bin") |> Path.expand())'):$(erl -noshell -eval 'io:format("~s/bin",[code:root_dir()]),halt().'):/usr/bin:/bin"
 if command -v cargo || command -v rustc; then exit 1; fi
-port=$(awk 'NR==1 {print $6}' http)
+# The server can take a while to start.
+port=
+for _ in {1..150}; do
+ port=$(awk 'NR==1 {print $6}' http)
+ if [[ -n $port ]]; then break; fi
+ sleep 0.2
+done
+if [[ -z $port ]]; then echo 'The download server did not start' >&2; exit 1; fi
 export QUICX_ARTIFACT_URL=http://127.0.0.1:$port/
 mix deps.get
 mix run -e 'true = Quicx.version() == Application.spec(:quicx,:vsn) |> to_string()'
