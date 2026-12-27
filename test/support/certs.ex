@@ -12,8 +12,18 @@ defmodule Quicx.Certs do
         "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n"
       )
 
+      # OpenSSL 1.1.1 repeats extensions that its own configuration also sets.
+      File.write!(Path.join(dir, "ca.cnf"), """
+      [req]
+      distinguished_name=dn
+      x509_extensions=ca
+      [dn]
+      [ca]
+      basicConstraints=critical,CA:TRUE
+      """)
+
       for args <- [
-            ~w(req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 2 -subj /CN=#{ca} -keyout ca.key -out ca.pem -addext basicConstraints=critical,CA:TRUE),
+            ~w(req -x509 -config ca.cnf -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 2 -subj /CN=#{ca} -keyout ca.key -out ca.pem),
             ~w(req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -subj /CN=localhost -keyout key.pem -out server.csr),
             ~w(x509 -req -sha256 -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile ext -out cert.pem)
           ] do

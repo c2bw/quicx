@@ -58,10 +58,19 @@ This is a complete echo server and client that you can paste into `iex -S mix`.
 QUIC always uses TLS, so create a certificate for local use first:
 
 ```sh
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-  -pkeyopt ec_param_enc:named_curve -nodes -days 30 \
-  -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
-  -addext "basicConstraints=critical,CA:FALSE" -keyout key.pem -out cert.pem
+cat > cert.cnf <<END
+[req]
+distinguished_name = dn
+x509_extensions = ext
+[dn]
+[ext]
+subjectAltName = DNS:localhost
+basicConstraints = critical, CA:FALSE
+END
+
+openssl req -x509 -config cert.cnf -newkey ec \
+  -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve \
+  -nodes -days 30 -subj "/CN=localhost" -keyout key.pem -out cert.pem
 ```
 
 ### Server
