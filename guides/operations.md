@@ -212,7 +212,7 @@ QLOG is meant for diagnosis rather than permanent use. Recording every packet is
 ## Diagnostics
 
 * `{:tls, detail}` covers certificate files, trust, name and handshake negotiation failures. See `t:Quicx.Error.tls_detail/0` for every detail. The most common are:
-  * `:cert_unreadable`, `:key_unreadable` and `:ca_unreadable`: the file is missing or its permissions are wrong. The `_invalid` variants mean it holds no usable PEM data, and `:key_mismatch` that the key belongs to another certificate.
+  * `:cert_unreadable`, `:key_unreadable` and `:ca_unreadable`: the file is missing or its permissions are wrong. The `_invalid` variants mean it holds no usable PEM data, and `:key_mismatch` that the key belongs to another certificate. Elliptic-curve keys made by the `openssl` that ships with macOS also give `:key_mismatch`, unless created with `-pkeyopt ec_param_enc:named_curve`.
   * `:unknown_ca`: the certificate's issuer is not trusted, or a pinned hash does not match.
   * `:bad_certificate`: often a hostname that is not among the certificate's SANs. Check `:server_name`.
   * `:no_application_protocol`: the two sides have no ALPN name in common.

@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Notify, OwnedSemaphorePermit};
 use tokio_util::sync::DropGuard;
 
+const STOP_GRACE: Duration = Duration::from_secs(1);
+
 #[derive(NifUnitEnum, Clone, Copy, PartialEq)]
 pub enum RetryMode {
     Auto,
@@ -292,10 +294,16 @@ async fn drive(
         };
         let (shared, stop) = (shared.clone(), stop.clone());
         tokio::spawn(async move {
+            // Quinn closes a dropped connection with code 0. After a stop, leave
+            // time for the endpoint's own close to arrive first.
+            let stopped = async {
+                stop.cancelled().await;
+                tokio::time::sleep(STOP_GRACE).await;
+            };
             tokio::select! {
                 biased;
-                _ = stop.cancelled() => (),
-                _ = establish(connecting, slot, limits, &shared) => ()
+                _ = establish(connecting, slot, limits, &shared) => (),
+                _ = stopped => ()
             }
         });
     }

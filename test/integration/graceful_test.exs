@@ -10,6 +10,8 @@ defmodule Quicx.GracefulTest do
   # Serves streams until told to stop, the way the README recommends.
   @impl true
   def handle_connection(c, test) do
+    send(test, :accepting)
+
     case Quicx.accept_stream(c, :infinity) do
       {:ok, s} ->
         with {:ok, command} <- Quicx.recv(s, 0), do: run(command, s, test)
@@ -68,6 +70,8 @@ defmodule Quicx.GracefulTest do
     {:ok, idle} = Quicx.connect("localhost", port, ctx.client)
     s = request(busy, "work")
     assert_receive {:working, handler}, 1_000
+    # Both have a handler, rather than waiting to be accepted.
+    for _ <- 1..2, do: assert_receive(:accepting, 1_000)
 
     stop = stop_listener()
     assert {:ok, {:peer_closed, 3, "server shutting down"}} = Quicx.wait_closed(idle, 2_000)
@@ -154,6 +158,8 @@ defmodule Quicx.GracefulTest do
     listener(ctx, close_codes: [shutdown: 77], shutdown_timeout: 1_000)
     {:ok, {_, port}} = Quicx.Listener.sockname(:quicx_graceful)
     {:ok, c} = Quicx.connect("localhost", port, ctx.client)
+    # The code can only be sent once the server has finished the handshake too.
+    assert_receive :accepting, 1_000
     :ok = Task.await(stop_listener())
     assert {:ok, {:peer_closed, 77, _}} = Quicx.wait_closed(c, 2_000)
   end

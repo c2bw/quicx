@@ -13,9 +13,9 @@ defmodule Quicx.Certs do
       )
 
       for args <- [
-            ~w(req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=#{ca} -keyout ca.key -out ca.pem -addext basicConstraints=critical,CA:TRUE),
-            ~w(req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=localhost -keyout key.pem -out server.csr),
-            ~w(x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile ext -out cert.pem)
+            ~w(req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 2 -subj /CN=#{ca} -keyout ca.key -out ca.pem -addext basicConstraints=critical,CA:TRUE),
+            ~w(req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -subj /CN=localhost -keyout key.pem -out server.csr),
+            ~w(x509 -req -sha256 -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile ext -out cert.pem)
           ] do
         {_, 0} = System.cmd("openssl", args, cd: dir, stderr_to_stdout: true)
       end
@@ -45,8 +45,8 @@ defmodule Quicx.Certs do
     File.write!(Path.join(dir, ext), "subjectAltName=DNS:#{host}\nextendedKeyUsage=serverAuth\n")
 
     for args <- [
-          ~w(req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=#{host} -keyout #{key} -out #{csr}),
-          ~w(x509 -req -in #{csr} -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile #{ext} -out #{cert})
+          ~w(req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -subj /CN=#{host} -keyout #{key} -out #{csr}),
+          ~w(x509 -req -sha256 -in #{csr} -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile #{ext} -out #{cert})
         ] do
       {_, 0} = System.cmd("openssl", args, cd: dir, stderr_to_stdout: true)
     end
@@ -62,8 +62,8 @@ defmodule Quicx.Certs do
     File.write!(Path.join(dir, ext), "extendedKeyUsage=clientAuth\n")
 
     for args <- [
-          ~w(req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=#{cn} -keyout #{key} -out #{csr}),
-          ~w(x509 -req -in #{csr} -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile #{ext} -out #{cert})
+          ~w(req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -subj /CN=#{cn} -keyout #{key} -out #{csr}),
+          ~w(x509 -req -sha256 -in #{csr} -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile #{ext} -out #{cert})
         ] do
       {_, 0} = System.cmd("openssl", args, cd: dir, stderr_to_stdout: true)
     end
