@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — unpublished
+## 0.1.0 — 2026-12-27
 
 * Added background handshakes with a bounded backlog, `handshake_timeout`, `max_pending_handshakes` and `retry` address validation. Stalled clients no longer block acceptors, and `accept/2` timeouts no longer abort handshakes.
 * Added per-connection QLOG files with `qlog`, `qlog_max_bytes` and `qlog_max_files`.
