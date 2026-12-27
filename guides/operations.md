@@ -74,6 +74,7 @@ Options are keyword lists. Unknown or repeated keys fail validation. These setti
 | max_idle_timeout | 30,000 | Transport idle timeout in ms (`0..4_294_967_295` or `:infinity`) |
 | keep_alive_interval | `nil` | Optional periodic PING interval in ms (`100..4_294_967_295`) to keep idle connections alive |
 | congestion_control | `:cubic` | Congestion controller (`:cubic`, `:bbr`, or `:new_reno`) |
+| padding | `nil` | Send every packet with application data at this size, 1,200 to 1,452 bytes. See [below](#packet-padding) |
 | keylog | `nil` | Optional TLS key logging for Wireshark (`true` uses `SSLKEYLOGFILE`, or a file path string) |
 | qlog | `nil` | Directory for per-connection [QLOG files](#qlog) |
 | qlog_max_bytes | 10,485,760 | Size limit per QLOG file, 1 KiB to 1 TiB |
@@ -102,6 +103,26 @@ sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
 Each socket has its own buffers, and a listener or shared client endpoint has one socket. `connect/4` uses the sizes given to `open_client/1`.
 
 Timeouts accept 0 through 4,294,967,295 milliseconds or `:infinity`. A zero timeout polls for readiness. Readiness wins when I/O and the timer are both ready. The native operation owns its timer. The synchronous caller consumes its sole terminal reply without a second BEAM timeout that could leave a late result. These are cooperative deadlines, not hard real-time guarantees. A timeout does not override transport idle limits.
+
+### Packet padding
+
+Encryption hides what a stream carries, but not how much. `padding` gives all packets the same length:
+
+```elixir
+Quicx.Listener.start_link(port: 853, handler: MyDoq, transport: [padding: 1200, alpn: ["doq"], ...])
+```
+
+Every UDP datagram sent after the handshake then has a payload of exactly this many bytes, including retransmissions, ACKs and closes. The padding is made of QUIC PADDING frames, which the peer's transport discards, so applications on both sides see the same stream bytes as without it. This suits DNS over QUIC ([RFC 9250, section 5.4](https://www.rfc-editor.org/rfc/rfc9250#section-5.4)), where a response must not carry EDNS padding if its query had no EDNS.
+
+* **Direction:** each side only pads what it sends. Set the option on both to cover both directions.
+* **Choosing a size:** every QUIC path carries 1,200 bytes. Larger sizes are more efficient for bulk data, but they also apply to the handshake, so connections fail on paths that cannot carry them. MTU discovery is off while padding is on.
+* **Packets that cannot reach the size:** if the peer accepts only smaller datagrams, they are padded to its limit.
+* **Long messages** take several datagrams, so their number still shows the approximate length.
+* **Coalescing:** the size applies to the whole datagram. Streams written together can share one, and it is padded once. Handshake packets in front of application data count towards it. Datagrams with only handshake packets are not padded further.
+* **Application datagrams** (`send_datagram/2`) are padded too, and cannot be larger than the size allows.
+* **Cost:** ACKs take a full datagram as well. Padding counts towards congestion control, pacing and the limit on sending to unverified addresses. As without padding, packets that only carry ACKs do not hold back other data.
+
+Padding does not hide timing, the number of packets, or who is talking.
 
 ### Runtime and capacity
 

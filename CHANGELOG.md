@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Added `padding` to send every packet with application data at one size, which hides the length of short messages. It uses QUIC PADDING frames and is off by default.
+
 ## 0.1.0 — 2026-12-27
 
 * Added background handshakes with a bounded backlog, `handshake_timeout`, `max_pending_handshakes` and `retry` address validation. Stalled clients no longer block acceptors, and `accept/2` timeouts no longer abort handshakes.

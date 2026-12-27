@@ -6,6 +6,7 @@
 //! a connection is closing, all it can send is that packet, so this wrapper
 //! reports an open window from then on. It can go once a Quinn release exempts
 //! close packets itself.
+use crate::padding::LoneAcks;
 use quinn::Connection;
 use quinn::congestion::{Controller, ControllerFactory, ControllerMetrics};
 use quinn_proto::RttEstimator;
@@ -41,6 +42,7 @@ pub struct ExemptFactory {
     pub inner: Arc<dyn ControllerFactory + Send + Sync>,
     /// Set when the whole endpoint closes.
     pub endpoint: Closing,
+    pub lone_acks: Arc<LoneAcks>,
 }
 
 impl ControllerFactory for ExemptFactory {
@@ -49,6 +51,7 @@ impl ControllerFactory for ExemptFactory {
             inner: self.inner.clone().build(now, mtu),
             connection: Closing::default(),
             endpoint: self.endpoint.clone(),
+            lone_acks: self.lone_acks.clone(),
         })
     }
 }
@@ -57,6 +60,7 @@ struct Exempt {
     inner: Box<dyn Controller>,
     connection: Closing,
     endpoint: Closing,
+    lone_acks: Arc<LoneAcks>,
 }
 
 impl Controller for Exempt {
@@ -82,6 +86,9 @@ impl Controller for Exempt {
         app_limited: bool,
         largest_acked: Option<u64>,
     ) {
+        if let Some(largest) = largest_acked {
+            self.lone_acks.acknowledged(largest);
+        }
         self.inner
             .on_end_acks(now, in_flight, app_limited, largest_acked);
     }
@@ -98,7 +105,7 @@ impl Controller for Exempt {
         if self.connection.started() || self.endpoint.started() {
             OPEN_WINDOW
         } else {
-            self.inner.window()
+            self.inner.window() + self.lone_acks.bytes()
         }
     }
 
@@ -111,6 +118,7 @@ impl Controller for Exempt {
             inner: self.inner.clone_box(),
             connection: self.connection.clone(),
             endpoint: self.endpoint.clone(),
+            lone_acks: self.lone_acks.clone(),
         })
     }
 

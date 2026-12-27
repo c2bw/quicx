@@ -10,7 +10,8 @@ crate-type = ["cdylib"]
 [dependencies]
 rustler = { version = "0.38", default-features = false, features = ["nif_version_2_16","derive"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio","rustls-aws-lc-rs","qlog"] }
-# Only for a type in the congestion controller interface that Quinn does not re-export.
+# Only for types in the congestion controller and TLS interfaces that Quinn does not
+# re-export.
 quinn-proto = { version = "0.11", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs","std"] }
 rustls-native-certs = "0.8"

@@ -1,14 +1,15 @@
 defmodule Quicx.Relay do
   @moduledoc false
-  # Forwards one client's UDP packets with a fixed one-way delay.
-  def start(server_port, delay) do
+  # Forwards one client's UDP packets with a fixed one-way delay. `filter` sees
+  # every datagram as it was sent, and drops it by returning false.
+  def start(server_port, delay, filter \\ fn _from, _data -> true end) do
     parent = self()
 
     spawn_link(fn ->
       {:ok, socket} = :gen_udp.open(0, [:binary, active: true, ip: {127, 0, 0, 1}])
       {:ok, port} = :inet.port(socket)
       send(parent, {:relay_port, self(), port})
-      loop(socket, server_port, nil, delay)
+      loop(%{socket: socket, server: server_port, delay: delay, filter: filter}, nil)
     end)
 
     receive do
@@ -16,19 +17,23 @@ defmodule Quicx.Relay do
     end
   end
 
-  defp loop(socket, server, client, delay) do
+  defp loop(%{socket: socket, server: server} = relay, client) do
     receive do
       {:udp, ^socket, _, ^server, data} ->
-        Process.send_after(self(), {:out, client, data}, delay)
-        loop(socket, server, client, delay)
+        forward(relay, :server, client, data)
+        loop(relay, client)
 
       {:udp, ^socket, _, from, data} ->
-        Process.send_after(self(), {:out, server, data}, delay)
-        loop(socket, server, from, delay)
+        forward(relay, :client, server, data)
+        loop(relay, from)
 
       {:out, to, data} ->
         :gen_udp.send(socket, {127, 0, 0, 1}, to, data)
-        loop(socket, server, client, delay)
+        loop(relay, client)
     end
+  end
+
+  defp forward(relay, from, to, data) do
+    if relay.filter.(from, data), do: Process.send_after(self(), {:out, to, data}, relay.delay)
   end
 end

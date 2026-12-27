@@ -84,7 +84,7 @@ async fn connect(
         _ => Closing::default(),
     };
     let client_cfg = runtime::blocking(Blocking::Tls, move || {
-        Ok::<_, Failure>(PerPeer::new(c.client(&closing)?, c, closing)?)
+        Ok::<_, Failure>(PerPeer::new(c.client()?, c, closing)?)
     })
     .await
     .ok_or_else(internal)??;
@@ -143,7 +143,7 @@ async fn connect(
 }
 
 async fn connect_with_0rtt(
-    client_cfg: PerPeer<quinn::ClientConfig>,
+    client_cfg: PerPeer<Arc<dyn quinn::crypto::ClientConfig>>,
     server_name: &str,
     candidates: Vec<SocketAddr>,
     shared: Option<Endpoint>,
@@ -270,7 +270,7 @@ fn interleave_families(addrs: Vec<SocketAddr>, limit: usize) -> Vec<SocketAddr> 
 }
 
 async fn attempt_connect(
-    client_cfg: PerPeer<quinn::ClientConfig>,
+    client_cfg: PerPeer<Arc<dyn quinn::crypto::ClientConfig>>,
     server_name: String,
     addr: SocketAddr,
     shared: Option<Endpoint>,
@@ -304,7 +304,7 @@ async fn race_with_first(
         Output = Result<(Connection, Option<Endpoint>, SocketAddr), Failure>,
     > + Send
     + 'static,
-    client_cfg: PerPeer<quinn::ClientConfig>,
+    client_cfg: PerPeer<Arc<dyn quinn::crypto::ClientConfig>>,
     server_name: &str,
     rest: Vec<SocketAddr>,
     shared: Option<Endpoint>,
@@ -371,7 +371,7 @@ async fn race_with_first(
 }
 
 async fn race_connect(
-    client_cfg: PerPeer<quinn::ClientConfig>,
+    client_cfg: PerPeer<Arc<dyn quinn::crypto::ClientConfig>>,
     server_name: &str,
     candidates: Vec<SocketAddr>,
     shared: Option<Endpoint>,

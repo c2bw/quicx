@@ -16,6 +16,7 @@ defmodule Quicx.Options do
     max_idle_timeout: 30_000,
     keep_alive_interval: nil,
     congestion_control: :cubic,
+    padding: nil,
     keylog: nil,
     qlog: nil,
     qlog_max_bytes: 10_485_760,
@@ -51,6 +52,7 @@ defmodule Quicx.Options do
     max_idle_timeout: 30_000,
     keep_alive_interval: nil,
     congestion_control: :cubic,
+    padding: nil,
     keylog_env: false,
     keylog_path: nil,
     qlog: nil,
@@ -280,6 +282,7 @@ defmodule Quicx.Options do
       (is_nil(m.keep_alive_interval) or
          (is_integer(m.keep_alive_interval) and m.keep_alive_interval in 100..4_294_967_295)) and
       m.congestion_control in [:cubic, :bbr, :new_reno] and
+      (is_nil(m.padding) or (is_integer(m.padding) and m.padding in 1200..1452)) and
       (is_nil(m.keylog) or m.keylog == true or string?(m.keylog, 4096)) and
       (is_nil(m.qlog) or string?(m.qlog, 4096)) and
       is_integer(m.qlog_max_bytes) and m.qlog_max_bytes in 1024..1_099_511_627_776 and

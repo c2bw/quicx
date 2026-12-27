@@ -1,9 +1,13 @@
 use super::*;
 use closing::{Closing, ExemptFactory};
+use padding::{LoneAcks, Tracked};
 use quinn::{
     ClientConfig, IdleTimeout, QlogStream, ServerConfig, TransportConfig,
     congestion::{BbrConfig, ControllerFactory, CubicConfig, NewRenoConfig},
-    crypto::rustls::{QuicClientConfig, QuicServerConfig},
+    crypto::{
+        self,
+        rustls::{QuicClientConfig, QuicServerConfig},
+    },
 };
 use rustls::{KeyLog, KeyLogFile};
 use std::fs::OpenOptions;
@@ -72,6 +76,8 @@ pub struct Config {
     max_idle_timeout: Option<u32>,
     keep_alive_interval: Option<u32>,
     congestion_control: CongestionControl,
+    /// Size of every UDP datagram that carries application data.
+    padding: Option<u16>,
     keylog_env: bool,
     keylog_path: Option<String>,
     pub early_data: bool,
@@ -134,7 +140,12 @@ impl Config {
             .transpose()
     }
 
-    fn transport(&self, qlog: Option<QlogStream>, closing: &Closing) -> Arc<TransportConfig> {
+    fn transport(
+        &self,
+        qlog: Option<QlogStream>,
+        closing: &Closing,
+        lone_acks: Arc<LoneAcks>,
+    ) -> Arc<TransportConfig> {
         let mut t = TransportConfig::default();
         t.max_concurrent_uni_streams(self.max_streams.into())
             .max_concurrent_bidi_streams(self.max_streams.into())
@@ -152,6 +163,14 @@ impl Config {
                     .map(|ms| Duration::from_millis(ms.into())),
             );
         t.qlog_stream(qlog);
+        if let Some(size) = self.padding {
+            // Quinn pads to the MTU, except for loss probes larger than the minimum
+            // MTU. One fixed size leaves no exception.
+            t.pad_to_mtu(true)
+                .initial_mtu(size)
+                .min_mtu(size)
+                .mtu_discovery_config(None);
+        }
         let inner: Arc<dyn ControllerFactory + Send + Sync> = match self.congestion_control {
             CongestionControl::Cubic => Arc::new(CubicConfig::default()),
             CongestionControl::Bbr => Arc::new(BbrConfig::default()),
@@ -160,6 +179,7 @@ impl Config {
         t.congestion_controller_factory(Arc::new(ExemptFactory {
             inner,
             endpoint: closing.clone(),
+            lone_acks,
         }));
         Arc::new(t)
     }
@@ -208,11 +228,11 @@ impl Config {
         let mut cfg = ServerConfig::with_crypto(Arc::new(
             QuicServerConfig::try_from(crypto).map_err(|_| internal())?,
         ));
-        cfg.transport_config(self.transport(None, closing));
+        cfg.transport_config(self.transport(None, closing, Arc::default()));
         Ok((cfg, addr, resolver))
     }
 
-    pub fn client(&self, closing: &Closing) -> Result<ClientConfig, Failure> {
+    pub fn client(&self) -> Result<Arc<dyn crypto::ClientConfig>, Failure> {
         let mut crypto = tls::build_client_crypto(
             self.verify,
             &self.verify_cert_hashes,
@@ -229,16 +249,13 @@ impl Config {
         if let Some(log) = self.key_log()? {
             crypto.key_log = log;
         }
-        let mut cfg = ClientConfig::new(Arc::new(
-            QuicClientConfig::try_from(crypto).map_err(|_| internal())?,
-        ));
-        cfg.transport_config(self.transport(None, closing));
-        Ok(cfg)
+        let crypto = QuicClientConfig::try_from(crypto).map_err(|_| internal())?;
+        Ok(Arc::new(crypto))
     }
 }
 
-/// Quinn attaches a log to a configuration, so logged connections each need
-/// their own copy.
+/// Logs and padding belong to one connection, so those connections each need
+/// their own copy of the configuration.
 #[derive(Clone)]
 pub struct PerPeer<T> {
     base: T,
@@ -257,14 +274,25 @@ impl<T> PerPeer<T> {
             closing,
         })
     }
+
+    fn log(&self, role: &str, peer: SocketAddr) -> Option<QlogStream> {
+        self.sink.as_ref().and_then(|sink| sink.start(role, peer))
+    }
 }
 
-impl PerPeer<ClientConfig> {
+impl PerPeer<Arc<dyn crypto::ClientConfig>> {
     pub fn config(&self, peer: SocketAddr) -> ClientConfig {
-        let mut config = self.base.clone();
-        if let Some(log) = self.sink.as_ref().and_then(|s| s.start("client", peer)) {
-            config.transport_config(self.cfg.transport(Some(log), &self.closing));
+        let lone_acks = Arc::<LoneAcks>::default();
+        let mut tls = self.base.clone();
+        if self.cfg.padding.is_some() {
+            tls = Arc::new(Tracked {
+                inner: tls,
+                lone_acks: lone_acks.clone(),
+            });
         }
+        let log = self.log("client", peer);
+        let mut config = ClientConfig::new(tls);
+        config.transport_config(self.cfg.transport(log, &self.closing, lone_acks));
         config
     }
 }
@@ -272,9 +300,19 @@ impl PerPeer<ClientConfig> {
 impl PerPeer<ServerConfig> {
     /// `None` keeps the endpoint's shared configuration.
     pub fn config(&self, peer: SocketAddr) -> Option<Arc<ServerConfig>> {
-        let log = self.sink.as_ref()?.start("server", peer)?;
+        let log = self.log("server", peer);
+        if log.is_none() && self.cfg.padding.is_none() {
+            return None;
+        }
+        let lone_acks = Arc::<LoneAcks>::default();
         let mut config = self.base.clone();
-        config.transport_config(self.cfg.transport(Some(log), &self.closing));
+        if self.cfg.padding.is_some() {
+            config.crypto = Arc::new(Tracked {
+                inner: config.crypto,
+                lone_acks: lone_acks.clone(),
+            });
+        }
+        config.transport_config(self.cfg.transport(log, &self.closing, lone_acks));
         Some(Arc::new(config))
     }
 }

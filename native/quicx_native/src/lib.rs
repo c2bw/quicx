@@ -5,6 +5,7 @@ mod datagram;
 mod demand;
 mod endpoint;
 mod event;
+mod padding;
 mod payload;
 mod qlog;
 mod resource;
@@ -47,6 +48,7 @@ struct Capabilities {
     zero_rtt: bool,
     migration: bool,
     qlog: bool,
+    padding: bool,
     congestion_controls: Vec<Atom>,
 }
 #[rustler::nif]
@@ -65,6 +67,7 @@ fn capabilities() -> Capabilities {
         zero_rtt: true,
         migration: true,
         qlog: true,
+        padding: true,
         congestion_controls: vec![cubic(), bbr(), new_reno()],
     }
 }
