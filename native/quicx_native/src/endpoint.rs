@@ -220,15 +220,11 @@ async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, Atom> {
 }
 
 /// An IPv6 wildcard socket is dual-stack. Any other reaches only its own family.
-fn reaches(local: IpAddr, peer: IpAddr) -> bool {
-    let dual_stack = local.is_ipv6() && local.is_unspecified();
-    dual_stack || peer.to_canonical().is_ipv4() == local.is_ipv4()
-}
-
 fn reachable_from(local: IpAddr, addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let dual_stack = local.is_ipv6() && local.is_unspecified();
     addrs
         .into_iter()
-        .filter(|addr| reaches(local, addr.ip()))
+        .filter(|addr| dual_stack || addr.is_ipv4() == local.is_ipv4())
         .collect()
 }
 
@@ -424,12 +420,9 @@ pub fn migrate(job: &mut Job, h: &Handle) -> Outcome {
     let current = ep.local_addr().map_err(|_| bind())?;
     let ip = cfg.optional_ip()?.unwrap_or_else(|| current.ip());
     let target = SocketAddr::new(ip, cfg.port);
-    let reachable = match h.kind.as_ref() {
-        Kind::Session(conn, ..) => reaches(ip, conn.remote_address().ip()),
-        // Shared by several connections, so it has to reach what it did before.
-        _ => reaches(ip, current.ip()),
-    };
-    if !reachable {
+    // Connections keep addressing their peers as before, and only some systems
+    // send to an IPv4 address through an IPv6 socket.
+    if ip.is_ipv4() != current.is_ipv4() {
         return Err(address_family().into());
     }
     let socket = socket::bind(target, h.cfg.buffers()).map_err(|_| bind())?;

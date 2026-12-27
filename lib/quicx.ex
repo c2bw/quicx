@@ -164,8 +164,7 @@ defmodule Quicx do
   client `Quicx.Connection` (from `connect/3`) to a fresh local UDP socket
   without dropping active connections. Accepts optional `ip:` (defaults to the
   current bind IP), `port:` (default `0`), and `timeout:`. Returns the new local
-  `{ip, port}`, or `{:error, :address_family}` if that address could not reach the
-  same peers.
+  `{ip, port}`, or `{:error, :address_family}` when moving between IPv4 and IPv6.
   """
   @spec migrate(Endpoint.t() | Connection.t(), keyword()) ::
           result({:inet.ip_address(), :inet.port_number()})

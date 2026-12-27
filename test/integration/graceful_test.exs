@@ -242,15 +242,15 @@ defmodule Quicx.GracefulTest do
     File.write!(fifo, "", [:append])
   end
 
-  test "migrate rejects addresses that cannot reach the peer", ctx do
+  test "migrate stays within the address family", ctx do
     {:ok, e} = Quicx.listen(0, ctx.server)
     {:ok, {_, port}} = Quicx.sockname(e)
     opts = ctx.client ++ [server_name: "localhost"]
     {:ok, c} = Quicx.connect("127.0.0.1", port, opts)
     {:ok, s} = Quicx.accept(e)
     assert {:error, :address_family} = Quicx.migrate(c, ip: "::1")
-    assert {:ok, _} = Quicx.migrate(c, ip: "::")
-    assert {:error, :address_family} = Quicx.migrate(c, ip: "::1")
+    assert {:error, :address_family} = Quicx.migrate(c, ip: "::")
+    assert {:ok, _} = Quicx.migrate(c, ip: "127.0.0.1")
 
     {:ok, client} = Quicx.open_client()
     assert {:error, :address_family} = Quicx.migrate(client, ip: "::1")

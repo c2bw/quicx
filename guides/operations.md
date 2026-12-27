@@ -22,7 +22,7 @@ Listeners under the same supervisor need different names or ports, because the c
 
 `connect/3` creates a UDP socket per connection. `open_client/1` with `connect/4` shares one socket between connections. Hosts can be names, numeric addresses or address tuples such as `{127, 0, 0, 1}`. `:ip` options accept tuples too. When a name resolves to IPv4 and IPv6 addresses, Quicx races them with a 250 ms stagger.
 
-`migrate/2` moves a standalone client connection, or a shared client endpoint and all its connections, to a new local socket without interrupting streams. An address of the wrong family for the peer returns `{:error, :address_family}`. Servers follow clients whose address changes automatically.
+`migrate/2` moves a standalone client connection, or a shared client endpoint and all its connections, to a new local socket without interrupting streams. A socket can only move within IPv4 or within IPv6. Anything else returns `{:error, :address_family}`. Servers follow clients whose address changes automatically.
 
 `sockname/1` returns the local bind address, which can be a wildcard, and `peername/1` the remote address.
 
