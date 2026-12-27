@@ -1,0 +1,105 @@
+name: Stage release candidate
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x86_64, os: ubuntu-24.04}
+          - {arch: aarch64, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '28'
+          elixir-version: '1.19'
+      - run: |
+          bash scripts/linux.sh
+          cd tmp/assets
+          sha256sum ./*.tar.gz > "linux-${{ matrix.arch }}.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.arch }}-linux
+          path: tmp/assets/
+  macos:
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '28'
+          elixir-version: '1.19'
+      - run: |
+          rustup target add "$TARGET"
+          bash scripts/artifact.sh "$TARGET"
+          cd tmp/assets
+          shasum -a 256 ./*.tar.gz > "$TARGET.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-aarch64-apple-darwin
+          path: tmp/assets/
+  package:
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '28'
+          elixir-version: '1.19'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: tmp/assets
+      - run: |
+          (cd tmp/assets && sha256sum --check ./*.sha256)
+          test "$(find tmp/assets -name '*.so.tar.gz' | wc -l)" = 5
+          elixir scripts/checksum.exs
+          mix deps.get --check-locked
+          mix hex.build
+          QUICX_REQUIRE_ALL=true elixir scripts/verify.exs quicx-*.tar
+          bash scripts/consumer.sh quicx-*.tar
+          bash scripts/source-consumer.sh quicx-*.tar
+          QUICX_BUILD=true mix docs --warnings-as-errors
+          git rev-parse HEAD > SOURCE
+          sha256sum quicx-*.tar checksum-*.exs tmp/assets/*.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: candidate
+          path: |
+            SOURCE
+            SHA256SUMS
+            quicx-*.tar
+            checksum-*.exs
+            tmp/assets/
+            doc/
+  consume:
+    needs: package
+    strategy:
+      matrix:
+        os: [ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '28'
+          elixir-version: '1.19'
+      - uses: actions/download-artifact@v8
+        with:
+          name: candidate
+      - run: |
+          shasum -a 256 --check SHA256SUMS
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            bash scripts/consumer.sh quicx-*.tar
+          else
+            bash scripts/package.sh quicx-*.tar
+          fi

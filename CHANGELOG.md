@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.1.0 — unpublished
+
+* Added background handshakes with a bounded backlog, `handshake_timeout`, `max_pending_handshakes` and `retry` address validation. Stalled clients no longer block acceptors, and `accept/2` timeouts no longer abort handshakes.
+* Added per-connection QLOG files with `qlog`, `qlog_max_bytes` and `qlog_max_files`.
+* Added `drain/2` and `wait_delivered/2` to confirm delivery. Finished streams survive the process that wrote them, and a listener delivers them after its handler returns (`drain_timeout`).
+* Added handshake counters: `stats/1` on a listener, `Quicx.Listener.stats/1` and the `[:quicx, :listener, :stats]` event.
+* TLS errors are `{:tls, detail}`, for example `{:tls, :unknown_ca}`.
+* Turning off active delivery with `setopts/2` never lets a last message arrive afterwards.
+* Waiting calls use no shared capacity, so idle or unresponsive peers cannot make other connections return `:busy`. Name lookups have their own threads (`max_dns_lookups`).
+* A stopping `Quicx.Listener` refuses new clients and lets handlers finish within `shutdown_timeout`. `stop_accepting/3` does the same for your own listeners.
+* `Quicx.Listener` tells peers why it closed a connection (`:close_codes`), `exit_code` does so for connections whose owner exits, and `close/3` works on endpoints.
+* `send/3` and `send_async/3` accept data of any size.
+* UDP sockets ask for 2 MiB buffers, which avoids packet loss under load (`recbuf`, `sndbuf`).
+* Closing a connection with a full congestion window tells the peer at once, instead of leaving it to its idle timeout.
+* Added verified QUIC endpoints, reusable client UDP endpoints (`open_client/1` + `connect/4`), live client connection migration (`migrate/2`), Happy Eyeballs IPv4/IPv6 DNS fallback, bidirectional and unidirectional streams, datagrams, peer application codes and `wait_closed/2` / `close_reason/1`.
+* Added mTLS (`verify_client`, client certs, `peercert/1`, `peercerts/1`), in-memory PEM certs/keys/CAs, SNI multi-cert selection, zero-downtime live `reload_certs/2`, SHA-256 certificate pinning (`verify_cert_hashes`), explicit `verify: :none` opt-in, and TLS 1.3 session resumption / 0-RTT (`new_session_store/1`, `connect_0rtt/3,4`, `accept_0rtt/2`, `wait_handshake/2`, `:zero_rtt_rejected`).
+* Added monitored handles with `Inspect` formatting, passive and credit-based reads (`active:` for stream chunks and datagrams, `active_streams:` for incoming streams, `notify_close:` for connection close events), `iodata()` sends with optional combined `fin: true`, asynchronous writes, coalesced stream reads, explicit partial-write results, synchronous fast-path metadata queries and tracked shutdown reply draining.
+* Added transport tuning options (`max_idle_timeout`, `keep_alive_interval`, `:cubic` / `:bbr` / `:new_reno` congestion control, and NSS `keylog` support), a supervised listener with live cert reload, `early_data`, configurable `shutdown_timeout` and shedding telemetry (`[:quicx, :listener, :rejected]`), operation telemetry, expanded connection statistics, independent `aioquic` and MoQ Lite interoperability tests, concurrent stress benchmarks and staged native packaging across Linux x86_64/ARM64 (GNU + musl) and Apple Silicon.

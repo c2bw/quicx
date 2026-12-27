@@ -1,0 +1,12 @@
+/_build/
+/deps/
+/priv/native/
+/checksum-Elixir.Quicx.Native.exs
+/doc/
+/target/
+native/*/target/
+*.tar
+*.tar.gz
+erl_crash.dump
+/tmp/
+/test/interoperability/moq/target/

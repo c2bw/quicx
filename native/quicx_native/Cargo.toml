@@ -1,0 +1,21 @@
+[package]
+name = "quicx_native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rustler = { version = "0.38", default-features = false, features = ["nif_version_2_16","derive"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio","rustls-aws-lc-rs","qlog"] }
+# Only for a type in the congestion controller interface that Quinn does not re-export.
+quinn-proto = { version = "0.11", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs","std"] }
+rustls-native-certs = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread","macros","time","net","sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+bytes = "1"
+socket2 = "0.6"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }

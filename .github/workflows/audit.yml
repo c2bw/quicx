@@ -1,0 +1,28 @@
+name: Security advisories
+# Published binaries bundle their Rust dependencies, so a fix there needs a new
+# release. GitHub emails the maintainer when a scheduled run fails.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  push:
+    paths: [mix.lock, native/quicx_native/Cargo.lock, .github/workflows/audit.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '29'
+          elixir-version: '1.20'
+      - run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo audit --file native/quicx_native/Cargo.lock
+      - if: always()
+        run: |
+          mix local.hex --force
+          mix deps.get --check-locked
+          mix hex.audit
