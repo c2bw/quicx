@@ -1,0 +1,42 @@
+name: Soak test
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to run, up to 320 minutes
+        type: number
+        default: 300
+permissions:
+  contents: read
+jobs:
+  soak:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    # GitHub stops jobs after 6 hours.
+    timeout-minutes: 350
+    env:
+      MIX_ENV: prod
+      QUICX_BUILD: 'true'
+      MINUTES: ${{ inputs.minutes }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '28'
+          elixir-version: '1.19'
+      - run: |
+          mix deps.get --check-locked
+          mix compile
+      - run: |
+          mkdir -p tmp
+          ulimit -n 10240
+          mix run --no-compile bench/soak.exs "$((MINUTES * 60))" tmp/soak.csv
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-${{ matrix.os }}
+          path: tmp/soak.csv
+          if-no-files-found: ignore

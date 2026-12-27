@@ -48,4 +48,16 @@ The separate interop suite exercises Quicx against two independent peers:
 * `aioquic` 1.10.0 in both client and server roles, using TLS hostname and CA verification, ALPN `echo/1`, bidirectional stream echo with FIN, and datagrams.
 * An independent Rust MoQ Lite (`moq-lite` 0.12.0 / `web-transport-quinn` 0.11.0) publisher over raw QUIC ALPN `moql`, where Quicx negotiates a MoQ Lite draft-02 session, subscribes to a broadcast track, and drains two media frames and FIN on a server-initiated unidirectional group stream.
 
-The default suite also forwards UDP packets through an in-process proxy that drops every 17th packet and adds 3–15 ms per-packet delay and jitter to induce reordering, checking exact delivery, observed packet loss, and observed reordering; blocks a sender against a 1 KiB receive window; and reconnects twenty times. No 24-hour soak has been completed. Long-duration resource growth, migration and wide-area network performance remain unverified.
+The default suite also forwards UDP packets through an in-process proxy that drops every 17th packet and adds 3–15 ms per-packet delay and jitter to induce reordering, checking exact delivery, observed packet loss, and observed reordering; blocks a sender against a 1 KiB receive window; and reconnects twenty times.
+
+## Soak test
+
+`bench/soak.exs` mixes long-lived connections with short ones, large and reset streams, datagrams, crashing handlers, killed clients, rejected certificates, 0-RTT, migrations, blocked writers and listener restarts. It fails if memory, sockets, threads, processes or pending calls keep growing, if anything remains after traffic stops, or if an operation gets stuck.
+
+Run the **Soak test** workflow by hand for five hours on x86_64 Linux, ARM64 Linux and macOS, or run it locally for any number of seconds:
+
+```sh
+MIX_ENV=prod QUICX_BUILD=true mix run bench/soak.exs 3600 tmp/soak.csv
+```
+
+No 24-hour soak has been completed. Long-duration resource growth, migration and wide-area network performance remain unverified.
