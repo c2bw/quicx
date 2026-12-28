@@ -193,6 +193,13 @@ struct Job {
     root: Token,
 }
 impl Job {
+    /// Adds how much was written before a failure.
+    fn outcome(&self, result: Outcome) -> Outcome {
+        result.map_err(|failure| match self.progress {
+            0 => failure,
+            sent => Failure::Partial(sent, Box::new(failure)),
+        })
+    }
     async fn run(&mut self) -> Outcome {
         let Some(h) = self.handle.clone() else {
             return endpoint::create(self).await;
@@ -316,6 +323,27 @@ fn query<'a>(env: Env<'a>, op: Op, handle: Handle) -> Term<'a> {
     encode(env, &outcome)
 }
 
+/// The most that is written on the caller's scheduler. Larger writes gain nothing
+/// from it, and would hold up other processes for longer.
+const MAX_DIRECT: usize = 16384;
+
+/// Runs a small write right away if it can finish without waiting. Handing it to a
+/// worker and back takes several times longer than the write itself. Otherwise,
+/// `job` remembers what was written, so that a worker can go on from there.
+fn try_direct(job: &mut Job, runtime: &tokio::runtime::Handle) -> Option<Outcome> {
+    if !matches!(job.op, Op::Write | Op::Finish | Op::SendDatagram) || job.data.len() > MAX_DIRECT {
+        return None;
+    }
+    let _guard = runtime.enter();
+    let result = std::panic::AssertUnwindSafe(job.run())
+        .catch_unwind()
+        .now_or_never()?;
+    Some(job.outcome(result.unwrap_or_else(|_| Err(internal().into()))))
+}
+
+// Returns `ok` if the reply will arrive as a message, `{quicx_reply, Result}` if the
+// operation is already done, and otherwise the reason it was not started.
+//
 // The timer, cancellation and I/O future share one poll loop. Only the winning
 // branch can send a reply. The environment owns just the operation reference.
 #[rustler::nif]
@@ -330,20 +358,35 @@ fn submit<'a>(
     data: Term<'a>,
     ms: Option<u32>,
     target: LocalPid,
-) -> Atom {
-    let Some(data) = Payload::new(data) else {
-        return invalid_options();
-    };
-    let Some(admission) = runtime::acquire() else {
-        return closed();
-    };
+) -> Term<'a> {
+    match start_job(env, reference, op, handle, cfg, arg, data, ms, target) {
+        Ok(None) => ok().encode(env),
+        Ok(Some(result)) => (quicx_reply(), encode(env, &result)).encode(env),
+        Err(reason) => reason.encode(env),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_job<'a>(
+    env: Env<'a>,
+    reference: rustler::Reference,
+    op: Op,
+    handle: Option<Handle>,
+    cfg: Option<Config>,
+    arg: i64,
+    data: Term<'a>,
+    ms: Option<u32>,
+    target: LocalPid,
+) -> Result<Option<Outcome>, Atom> {
+    let data = Payload::new(data).ok_or_else(invalid_options)?;
+    let admission = runtime::acquire().ok_or_else(closed)?;
     let caller = env.pid();
     let permit = if let Some(h) = &handle {
         if h.stop.is_cancelled() && !matches!(op, Op::Close | Op::WaitClosed) {
-            return closed();
+            return Err(closed());
         }
         if op == Op::AcceptStream && h.active_streams.lock().unwrap().is_some() {
-            return busy();
+            return Err(busy());
         }
         let gate = match op {
             Op::Write | Op::Finish | Op::Priority => Some(&h.writer),
@@ -356,10 +399,10 @@ fn submit<'a>(
             if matches!(op, Op::Recv | Op::RecvDatagram)
                 && owner.is_none_or(|(pid, _)| pid != caller)
             {
-                return not_owner();
+                return Err(not_owner());
             }
             let Ok(permit) = gate.clone().try_acquire_owned() else {
-                return busy();
+                return Err(busy());
             };
             Some(permit)
         } else {
@@ -368,20 +411,6 @@ fn submit<'a>(
     } else {
         None
     };
-    let root = admission.cancel;
-    let ticket = admission.ticket;
-    let req = ResourceArc::new(Request(root.child_token()));
-    if req.monitor(Some(env), &caller).is_none() {
-        return closed();
-    }
-    let mut reply = OwnedEnv::new();
-    let id = reply.save(reference);
-    let deadline = ms.map(|n| tokio::time::Instant::now() + Duration::from_millis(n.into()));
-    let cancel = handle
-        .as_ref()
-        .filter(|_| !matches!(op, Op::Close | Op::WaitClosed))
-        .map(|h| h.stop.clone())
-        .unwrap_or_default();
     let mut job = Job {
         progress: 0,
         op,
@@ -391,8 +420,26 @@ fn submit<'a>(
         data,
         caller,
         target,
-        root,
+        root: admission.cancel.clone(),
     };
+    if let Some(result) = try_direct(&mut job, &admission.handle) {
+        return Ok(Some(result));
+    }
+    let root = admission.cancel;
+    let ticket = admission.ticket;
+    let req = ResourceArc::new(Request(root.child_token()));
+    if req.monitor(Some(env), &caller).is_none() {
+        return Err(closed());
+    }
+    let mut reply = OwnedEnv::new();
+    let id = reply.save(reference);
+    let deadline = ms.map(|n| tokio::time::Instant::now() + Duration::from_millis(n.into()));
+    let cancel = job
+        .handle
+        .as_ref()
+        .filter(|_| !matches!(op, Op::Close | Op::WaitClosed))
+        .map(|h| h.stop.clone())
+        .unwrap_or_default();
     admission.handle.spawn(async move {
         let timer = async {
             match deadline {
@@ -408,18 +455,12 @@ fn submit<'a>(
                 result.unwrap_or_else(|_| Err(internal().into())),
             _ = timer => Err(timeout().into())
         };
-        let result = result.map_err(|f| {
-            if job.progress > 0 {
-                Failure::Partial(job.progress, Box::new(f))
-            } else {
-                f
-            }
-        });
+        let result = job.outcome(result);
         drop((job, permit));
         let _ = reply.send_and_clear(&caller, |e| {
             (quicx_reply(), id.load(e), encode(e, &result)).encode(e)
         });
         drop(ticket);
     });
-    ok()
+    Ok(None)
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Writes of up to 16 KB, `finish/1` and datagrams now run in the calling process when they can finish at once, instead of being handed to another thread and back. In a local benchmark, that gives about 14% more small requests per second on a single stream, and about 2.5 times as many with 32 connections of 64 streams each. Nothing changes in how they are used.
+
 ## 0.1.3 — 2026-12-28
 
 * Listeners, client endpoints and connections now stay open until they are closed or their owner exits, like `:gen_tcp` sockets. Until now, garbage collection closed them once their handle was no longer used. Close connections explicitly in processes that live long. Streams are unchanged.

@@ -572,6 +572,10 @@ defmodule Quicx do
               {:quicx_reply, ^ref, result} -> result
             end
 
+          # Small writes are usually done by now.
+          {:quicx_reply, result} ->
+            result
+
           reason ->
             {:error, reason}
         end
@@ -585,8 +589,15 @@ defmodule Quicx do
     ref = make_ref()
 
     case Native.submit(ref, :write, s.resource, nil, fin, data, native_timeout(t), self()) do
-      :ok -> {:ok, ref}
-      reason -> {:error, reason}
+      :ok ->
+        {:ok, ref}
+
+      {:quicx_reply, result} ->
+        Kernel.send(self(), {:quicx_reply, ref, result})
+        {:ok, ref}
+
+      reason ->
+        {:error, reason}
     end
   end
 
