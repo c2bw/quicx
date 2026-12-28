@@ -151,9 +151,10 @@ defmodule Quicx.TlsAndNetworkTest do
         alpn: ["echo/1"]
       )
 
-    _s2 = Task.await(t2)
+    s2 = Task.await(t2)
     assert {:ok, ^alt_der} = Quicx.peercert(c2)
     :ok = Quicx.close(c2)
+    :ok = Quicx.close(s2)
 
     # Live reload swaps default cert without dropping c1/s1.
     assert :ok =
@@ -178,11 +179,12 @@ defmodule Quicx.TlsAndNetworkTest do
       end)
 
     {:ok, c3} = Quicx.connect("localhost", port, cacerts: ca_pem, alpn: ["echo/1"])
-    _s3 = Task.await(t3)
+    s3 = Task.await(t3)
     assert {:ok, ^rotated_der} = Quicx.peercert(c3)
 
     :ok = Quicx.close(c1)
     :ok = Quicx.close(c3)
+    :ok = Quicx.close(s3)
     :ok = Quicx.close(e)
   end
 
@@ -330,9 +332,10 @@ defmodule Quicx.TlsAndNetworkTest do
           end)
 
         {:ok, c1} = Quicx.connect("::1", port, Keyword.put(ctx.client, :server_name, "localhost"))
-        _s1 = Task.await(t1)
+        s1 = Task.await(t1)
         assert {:ok, {{0, 0, 0, 0, 0, 0, 0, 1}, ^port}} = Quicx.peername(c1)
         :ok = Quicx.close(c1)
+        :ok = Quicx.close(s1)
 
         # Reusable IPv6 client endpoint connects over ::1.
         {:ok, client_v6} = Quicx.open_client(ip: "::1")
@@ -353,11 +356,12 @@ defmodule Quicx.TlsAndNetworkTest do
             Keyword.put(ctx.client, :server_name, "localhost")
           )
 
-        _s2 = Task.await(t2)
+        s2 = Task.await(t2)
         assert {:ok, {{0, 0, 0, 0, 0, 0, 0, 1}, ^v6_client_port}} = Quicx.sockname(c2)
         assert {:ok, {{0, 0, 0, 0, 0, 0, 0, 1}, ^port}} = Quicx.peername(c2)
         :ok = Quicx.close(c2)
         :ok = Quicx.close(client_v6)
+        :ok = Quicx.close(s2)
 
         :ok = Quicx.close(e)
 
