@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-28
 
 * Added `padding` to send every packet with application data at one size, which hides the length of short messages. It uses QUIC PADDING frames and is off by default.
 

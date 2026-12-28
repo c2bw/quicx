@@ -8,7 +8,7 @@ defmodule Quicx.EndpointTest do
   end
 
   test "native version and capabilities" do
-    assert Quicx.version() == "0.1.0"
+    assert Quicx.version() == to_string(Application.spec(:quicx, :vsn))
 
     assert %{
              workers: 4,
