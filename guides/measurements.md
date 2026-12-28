@@ -25,6 +25,13 @@ MIX_ENV=prod QUICX_BUILD=true mix run bench/concurrent.exs 32 64 100
 
 This workload opens 32 verified connections with 64 bidirectional streams each (2,048 concurrent streams, with separate owner processes per stream) and runs 100 asynchronous 64-byte echoes per stream across all streams simultaneously. All 204,800 verified echoes completed in 9.009 s (22,734 echoes/s) without a rejected call, and with zero missing or duplicate completions.
 
+That run predates small writes in the calling process, which come after version 0.1.3. On 28 December 2026, three alternating runs of each version gave these medians:
+
+| Version | Echoes per second |
+| --- | ---: |
+| 0.1.3 | 25,122 |
+| With small writes in the calling process | 62,910 |
+
 ## Client comparison
 
 ```sh
@@ -60,17 +67,17 @@ Run the **Soak test** workflow by hand for five hours on x86_64 Linux, ARM64 Lin
 MIX_ENV=prod QUICX_BUILD=true mix run bench/soak.exs 3600 tmp/soak.csv
 ```
 
-Five-hour runs on GitHub's hosted runners on 27 December 2026 passed on all three platforms. They used version 0.1.0 plus the soak test itself, before `padding` was added. The clients and the server shared one VM.
+Five-hour runs on GitHub's hosted runners on 28 December 2026 passed on all three platforms. They used the code of version 0.1.3, so they don't cover small writes in the calling process, which came later. The clients and the server shared one VM.
 
 | Platform | Operations | Failures | Memory, mean of first and last half hour | Highest |
 | --- | ---: | ---: | ---: | ---: |
-| Linux x86_64 | 8,158,836 | 0 | 237 → 235 MB | 294 MB |
-| Linux ARM64 | 8,899,133 | 0 | 239 → 277 MB | 297 MB |
-| macOS ARM64 | 6,798,571 | 0 | 175 → 218 MB | 238 MB |
+| Linux x86_64 | 8,592,853 | 0 | 246 → 245 MB | 287 MB |
+| Linux ARM64 | 8,897,041 | 0 | 223 → 230 MB | 280 MB |
+| macOS ARM64 | 6,799,538 | 0 | 177 → 220 MB | 234 MB |
 
-Sockets, threads, processes and pending calls stayed level. The memory allocated by the BEAM also stayed level, so the growth on ARM64 Linux and macOS was in native memory.
+Sockets, threads, processes and pending calls stayed level. The memory allocated by the BEAM also stayed level, so the growth on macOS was in native memory. It slowed from 4–8 MB per half hour in the first half of the run to 1–2 MB at the end, but had not fully stopped. A run just before version 0.1.2 on the same day also passed, with growth of 39–47 MB on all three platforms.
 
-Part of that growth is expected. Quinn reuses the receive buffers of finished streams and keeps their size until the connection closes, so long-lived connections that receive large streams hold more over time. The amount levels off, because `max_streams` limits how many buffers there are. In a heavy test on x86_64 Linux, where half of the streams carried 1 MB, each connection kept about 3 MB with the default of 128 streams and 0.4 MB with a limit of 8.
+Some growth is expected. Quinn reuses the receive buffers of finished streams and keeps their size until the connection closes, so long-lived connections that receive large streams hold more over time. The amount levels off, because `max_streams` limits how many buffers there are. In a heavy test on x86_64 Linux, where half of the streams carried 1 MB, each connection kept about 3 MB with the default of 128 streams and 0.4 MB with a limit of 8.
 
 On x86_64 and ARM64 Linux, native memory in use stayed level for every kind of short-lived connection in the soak test.
 
