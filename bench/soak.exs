@@ -269,28 +269,45 @@ defmodule Quicx.Soak do
   defp run(ctx, other, seconds, csv) do
     {:ok, udp} = :gen_udp.open(0, ip: {127, 0, 0, 1}, active: false)
     {:ok, silent} = :inet.port(udp)
-    {:ok, store} = Quicx.new_session_store()
     probe = probe(ctx)
     before = measure(probe, 0)
 
-    {:ok, listener} = Quicx.Listener.start_link(listener(ctx))
-    {:ok, {_, port}} = Quicx.Listener.sockname(listener)
-    env = %{ctx: ctx, other: other, port: port, silent: silent, store: store}
+    # All traffic runs both ways, since padding tracks packets per connection.
+    envs =
+      for padding <- [nil, 1200] do
+        padded = [padding: padding]
+        ctx = %{ctx | server: ctx.server ++ padded, client: ctx.client ++ padded}
+        {:ok, listener} = Quicx.Listener.start_link(listener(ctx))
+        {:ok, {_, port}} = Quicx.Listener.sockname(listener)
+        {:ok, store} = Quicx.new_session_store()
+
+        %{
+          ctx: ctx,
+          other: other,
+          listener: listener,
+          port: port,
+          silent: silent,
+          store: store,
+          padded: padding != nil
+        }
+      end
+
+    listeners = Enum.map(envs, & &1.listener)
 
     workers =
-      for(_ <- 1..@steady, do: spawn_link(fn -> steady(env) end)) ++
-        for _ <- 1..min(System.schedulers_online(), 8), do: spawn_link(fn -> churn(env) end)
+      for(i <- 1..@steady, do: spawn_link(fn -> steady(Enum.at(envs, rem(i, 2))) end)) ++
+        for _ <- 1..min(System.schedulers_online(), 8), do: spawn_link(fn -> churn(envs) end)
 
     IO.puts("Soaking for #{seconds} s on #{:erlang.system_info(:system_architecture)}")
     File.write!(csv, Enum.join(@columns, ",") <> "\n")
-    samples = sample(seconds, probe, listener, ctx, csv)
+    samples = sample(seconds, probe, listeners, ctx, csv)
 
     for pid <- workers do
       Process.unlink(pid)
       Process.exit(pid, :shutdown)
     end
 
-    :ok = GenServer.stop(listener)
+    Enum.each(listeners, &(:ok = GenServer.stop(&1)))
     left = settle(probe, before, 60)
     report(samples, before, left)
   end
@@ -304,16 +321,19 @@ defmodule Quicx.Soak do
     steady(env)
   end
 
-  defp churn(env) do
+  defp churn(envs) do
+    env = Enum.random(envs)
     name = Enum.random(Client.scenarios())
     supervised(name, 120_000, fn -> apply(Client, name, [env]) end)
     leak(System.get_env("SOAK_LEAK"))
-    churn(env)
+    if env.padded, do: count(:padded)
+    churn(envs)
   end
 
   # Each run gets its own process, so that nothing it held survives it.
   defp supervised(name, timeout, fun) do
     parent = self()
+    started = System.monotonic_time(:second)
 
     {pid, ref} =
       spawn_monitor(fn ->
@@ -322,8 +342,14 @@ defmodule Quicx.Soak do
       end)
 
     receive do
-      {:DOWN, ^ref, _, _, :normal} -> count(name)
-      {:DOWN, ^ref, _, _, reason} -> failed(name, reason)
+      {:DOWN, ^ref, _, _, :normal} ->
+        count(name)
+
+      {:DOWN, ^ref, _, _, reason} ->
+        # Calls give up after 30 seconds or more, and nothing here takes that long.
+        waited = System.monotonic_time(:second) - started
+        if name != :steady and waited >= 25, do: count(:stuck)
+        failed(name, reason)
     after
       timeout ->
         count(:stuck)
@@ -348,6 +374,8 @@ defmodule Quicx.Soak do
   end
 
   defp failed(name, reason) do
+    if name == :steady, do: count(:broken)
+
     if count(:failures) <= 20 do
       IO.puts("Failure in #{name}: #{String.slice(inspect(reason), 0, 600)}")
     end
@@ -367,14 +395,17 @@ defmodule Quicx.Soak do
     Process.put(make_ref(), client)
   end
 
-  defp sample(seconds, probe, listener, ctx, csv) do
+  defp sample(seconds, probe, listeners, ctx, csv) do
     start = System.monotonic_time(:second)
     interval = max(div(seconds, 600), 1)
     certs = Keyword.take(ctx.server, [:certfile, :keyfile])
 
     for i <- 1..div(seconds, interval) do
       Process.sleep(max((start + i * interval - System.monotonic_time(:second)) * 1000, 0))
-      :ok = Quicx.Listener.reload_certs(listener, certs ++ [timeout: 30_000])
+
+      for listener <- listeners,
+          do: :ok = Quicx.Listener.reload_certs(listener, certs ++ [timeout: 30_000])
+
       sample = measure(probe, System.monotonic_time(:second) - start)
       File.write!(csv, Enum.map_join(@columns, ",", &sample[&1]) <> "\n", [:append])
       if rem(i, max(div(seconds, interval * 20), 1)) == 0, do: IO.puts(line(sample))
@@ -401,7 +432,11 @@ defmodule Quicx.Soak do
 
     %{
       seconds: seconds,
-      operations: totals |> Keyword.drop([:failures, :stuck]) |> Keyword.values() |> Enum.sum(),
+      operations:
+        totals
+        |> Keyword.drop([:failures, :stuck, :broken, :padded])
+        |> Keyword.values()
+        |> Enum.sum(),
       failures: failures,
       rss_mb: div(rss_kb(), 1024),
       beam_mb: div(:erlang.memory(:total), 1_048_576),
@@ -458,10 +493,15 @@ defmodule Quicx.Soak do
         {key, a, b, c, round(allowed), leaking?}
       end
 
+    # Nothing disturbs these, so any failure is a hang or a lost connection.
     problems =
       for({key, a, _, c, _, true} <- rows, do: "#{key} kept growing, from #{a} to #{c}") ++
         for({key, n} <- left, n > 0, do: "#{n} #{key} left after traffic stopped") ++
         for({:stuck, n} <- :ets.lookup(__MODULE__, :stuck), do: "#{n} operations got stuck") ++
+        for(
+          {:broken, n} <- :ets.lookup(__MODULE__, :broken),
+          do: "#{n} long-lived connections broke"
+        ) ++
         if(last.operations == 0, do: ["no operation completed"], else: []) ++
         if(last.failures * 10_000 > last.operations,
           do: ["#{last.failures} of #{last.operations} operations failed"],
@@ -469,7 +509,8 @@ defmodule Quicx.Soak do
         )
 
     counts =
-      for name <- [:steady | Client.scenarios()], [{_, n}] <- [:ets.lookup(__MODULE__, name)] do
+      for name <- [:steady, :padded | Client.scenarios()],
+          [{_, n}] <- [:ets.lookup(__MODULE__, name)] do
         "#{name} #{n}"
       end
 
