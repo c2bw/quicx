@@ -34,7 +34,7 @@ Quicx is a transport. HTTP/3, WebTransport and MoQ belong in libraries built on 
 ```elixir
 def deps do
   [
-    {:quicx, "~> 0.1.2"}
+    {:quicx, "~> 0.1.3"}
   ]
 end
 ```
@@ -203,7 +203,7 @@ The [operations guide](guides/operations.md) covers every option, ownership rule
 You need Rust 1.97.1, a C compiler, Make and Perl. Add Rustler and set `QUICX_BUILD=true` when compiling:
 
 ```elixir
-{:quicx, "~> 0.1.2"},
+{:quicx, "~> 0.1.3"},
 {:rustler, "~> 0.38", runtime: false}
 ```
 

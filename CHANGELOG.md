@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 — 2026-12-28
 
 * Listeners, client endpoints and connections now stay open until they are closed or their owner exits, like `:gen_tcp` sockets. Until now, garbage collection closed them once their handle was no longer used. Close connections explicitly in processes that live long. Streams are unchanged.
 * Added `export_keying_material/4` to derive key material that both ends of a connection share.

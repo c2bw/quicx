@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "quicx_native"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bytes",
  "futures-util",
