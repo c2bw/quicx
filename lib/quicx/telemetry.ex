@@ -13,8 +13,9 @@ defmodule Quicx.Telemetry do
   * `[:quicx, :listener, :stats]` — emitted by `Quicx.Listener` every
     `:stats_interval`. Measurements are the totals from `Quicx.stats/1`:
     `:completed`, `:failed`, `:timed_out`, `:refused` and `:retried` handshakes
-    since the listener started, plus `:pending`. Rising `:refused` or `:retried`
-    counts mean the backlog is filling up. Metadata contains `:listener`, the
+    since the listener started, plus `:pending`, and `:connections`, the number of
+    handlers running now. Rising `:refused` or `:retried` counts mean the backlog
+    is filling up. Metadata contains `:listener`, the
     registered name or else the pid.
   """
   @doc false

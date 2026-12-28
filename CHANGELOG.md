@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+* Listeners, client endpoints and connections now stay open until they are closed or their owner exits, like `:gen_tcp` sockets. Until now, garbage collection closed them once their handle was no longer used. Close connections explicitly in processes that live long. Streams are unchanged.
+* Added `export_keying_material/4` to derive key material that both ends of a connection share.
+* `Quicx.Listener.stats/1` and the `[:quicx, :listener, :stats]` event now include `connections`, the number of handlers running.
+* Fixed a crash of `Quicx.Listener`, which could happen when an acceptor process died while the listener was at `max_connections`.
+* Connecting to a name with IPv4 and IPv6 addresses now starts with the one the system prefers. Hosts that only IPv6 can reach no longer take an extra 250 ms.
+* Session stores now notice changes to the system's trusted roots within a minute, instead of never.
+
 ## 0.1.2 — 2026-12-28
 
 * Added `notify_stop` to `setopts/2`, which sends `{:quicx, stream, {:stopped, code}}` when the peer stops reading a stream. Unlike `wait_delivered/2`, it also reports a peer that stops after everything was delivered.

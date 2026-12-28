@@ -129,7 +129,6 @@ defmodule Quicx.EndpointTest do
     {:ok, c1} = Quicx.connect("localhost", port1, Keyword.put(ctx.client, :max_idle_timeout, 200))
     s1 = Task.await(t1)
     assert {:error, :timeout} = Quicx.accept_stream(c1, 2_000)
-    # Used here so that its handle is not collected, which would close it early.
     :ok = Quicx.close(s1)
     :ok = Quicx.close(e1)
 

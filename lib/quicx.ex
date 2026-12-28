@@ -236,6 +236,34 @@ defmodule Quicx do
   @spec wait_handshake(Connection.t(), timeout()) :: result(boolean())
   def wait_handshake(c, t \\ @default), do: call(:wait_handshake, c, t)
 
+  @doc group: :tls
+  @doc """
+  Derives `length` bytes of key material from the TLS session (RFC 8446,
+  section 7.5). Both ends get the same bytes for the same `label`, `context` and
+  `length`, and nobody else can compute them, which lets a protocol tie a login or
+  a token to this connection.
+
+  `label` takes 1 to 249 bytes, `context` up to 65,535 and `length` is at most
+  8,160. On a 0-RTT connection this waits for the handshake, for up to `timeout`.
+  """
+  @spec export_keying_material(Connection.t(), binary(), binary(), pos_integer(), timeout()) ::
+          result(binary())
+  def export_keying_material(c, label, context, length, timeout \\ @default)
+
+  def export_keying_material(%Connection{} = c, label, context, length, timeout)
+      when is_binary(label) and byte_size(label) in 1..249 and is_binary(context) and
+             byte_size(context) <= 65_535 and length in 1..8_160,
+      do:
+        call(
+          :export_key,
+          c,
+          timeout,
+          length,
+          <<byte_size(label), label::binary, context::binary>>
+        )
+
+  def export_keying_material(c, _, _, _, _), do: invalid(c, Connection)
+
   @doc group: :streams
   @doc """
   Opens a uni or bidi stream. Write or finish before waiting for remote acceptance.

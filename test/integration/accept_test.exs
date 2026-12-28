@@ -101,13 +101,22 @@ defmodule Quicx.AcceptTest do
     end
   end
 
-  test "an unreachable listener handle releases its socket", ctx do
-    {:ok, {_, port}} = Task.async(fn -> leak_listener(ctx) end) |> Task.await()
-    assert {:ok, e} = rebind(ctx, port, 100)
-    :ok = Quicx.close(e)
+  test "a listener stays open until its owner exits, even if its handle is unused", ctx do
+    parent = self()
 
-    {:ok, {_, port}} = leak_listener(ctx)
-    :erlang.garbage_collect()
+    owner =
+      spawn(fn ->
+        {:ok, {_, port}} = leak_listener(ctx)
+        :erlang.garbage_collect()
+        send(parent, {:port, port})
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive {:port, port}, 5_000
+    assert {:ok, c} = Quicx.connect("localhost", port, ctx.client)
+    assert {:error, :bind} = Quicx.listen(port, ctx.server)
+    Process.exit(owner, :kill)
+    assert {:ok, {:peer_closed, 0, ""}} = Quicx.wait_closed(c, 2_000)
     assert {:ok, e} = rebind(ctx, port, 100)
     :ok = Quicx.close(e)
   end

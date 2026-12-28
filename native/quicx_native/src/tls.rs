@@ -330,9 +330,31 @@ fn parse_roots(pem: &[u8]) -> Result<Arc<RootCertStore>, Failure> {
     Ok(Arc::new(roots))
 }
 
+/// Trusted roots and a digest that changes with them.
+#[derive(Clone)]
+struct Roots {
+    store: Arc<RootCertStore>,
+    digest: [u8; 32],
+}
+
+impl Roots {
+    fn new(store: RootCertStore) -> Result<Self, Atom> {
+        let mut hash = Fingerprint::new()?;
+        for root in &store.roots {
+            hash.add(Some(&root.subject));
+            hash.add(Some(&root.subject_public_key_info));
+            hash.add(root.name_constraints.as_deref());
+        }
+        Ok(Self {
+            store: Arc::new(store),
+            digest: hash.finish()?,
+        })
+    }
+}
+
 /// Loading the system's roots takes milliseconds, so connections share them.
-fn system_roots() -> Result<Arc<RootCertStore>, Failure> {
-    static CACHE: Mutex<Option<(Instant, Arc<RootCertStore>)>> = Mutex::new(None);
+fn system_roots() -> Result<Roots, Failure> {
+    static CACHE: Mutex<Option<(Instant, Roots)>> = Mutex::new(None);
     // Held while loading, so concurrent connects wait for one load.
     let mut cache = CACHE.lock().unwrap();
     if let Some((loaded_at, roots)) = cache.as_ref()
@@ -345,7 +367,7 @@ fn system_roots() -> Result<Arc<RootCertStore>, Failure> {
     if roots.is_empty() {
         return Err(Failure::Tls(no_trusted_roots()));
     }
-    let roots = Arc::new(roots);
+    let roots = Roots::new(roots)?;
     *cache = Some((Instant::now(), roots.clone()));
     Ok(roots)
 }
@@ -374,43 +396,53 @@ pub fn build_server_crypto(
     Ok(with_auth.with_cert_resolver(resolver))
 }
 
+/// A SHA-256 digest over separate fields.
+struct Fingerprint(Box<dyn rustls::crypto::hash::Context>);
+
+impl Fingerprint {
+    fn new() -> Result<Self, Atom> {
+        let sha256 = aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256
+            .tls13()
+            .ok_or_else(internal)?
+            .common
+            .hash_provider;
+        Ok(Self(sha256.start()))
+    }
+
+    fn add(&mut self, field: Option<&[u8]>) {
+        // One more than the length, so that a missing field differs from an empty one.
+        let len = field.map_or(0, |bytes| bytes.len() as u64 + 1);
+        self.0.update(&len.to_be_bytes());
+        self.0.update(field.unwrap_or_default());
+    }
+
+    fn finish(self) -> Result<[u8; 32], Atom> {
+        let digest = self.0.finish();
+        digest.as_ref().try_into().map_err(|_| internal())
+    }
+}
+
 fn client_config_fingerprint(
     verify: VerifyMode,
     cert_hashes: &[ByteBuf],
     cacerts: Option<&[u8]>,
+    system_roots: Option<&Roots>,
     cert: Option<&[u8]>,
     key: Option<&[u8]>,
 ) -> Result<[u8; 32], Atom> {
-    let sha256 = aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256
-        .tls13()
-        .ok_or_else(internal)?
-        .common
-        .hash_provider;
-    let mut ctx = sha256.start();
-    ctx.update(&[match verify {
+    let mut hash = Fingerprint::new()?;
+    hash.add(Some(&[match verify {
         VerifyMode::Peer => 1,
         VerifyMode::None => 2,
-    }]);
-    let feed_opt =
-        |ctx: &mut Box<dyn rustls::crypto::hash::Context>, tag: u8, bytes: Option<&[u8]>| {
-            ctx.update(&[tag]);
-            if let Some(b) = bytes {
-                ctx.update(&(b.len() as u64).to_be_bytes());
-                ctx.update(b);
-            } else {
-                ctx.update(&[0]);
-            }
-        };
-    ctx.update(&(cert_hashes.len() as u64).to_be_bytes());
-    for h in cert_hashes {
-        ctx.update(&(h.0.len() as u64).to_be_bytes());
-        ctx.update(&h.0);
+    }]));
+    hash.add(cacerts);
+    hash.add(system_roots.map(|roots| roots.digest.as_slice()));
+    hash.add(cert);
+    hash.add(key);
+    for pin in cert_hashes {
+        hash.add(Some(&pin.0));
     }
-    feed_opt(&mut ctx, 1, cacerts);
-    feed_opt(&mut ctx, 2, cert);
-    feed_opt(&mut ctx, 3, key);
-    let digest = ctx.finish();
-    digest.as_ref().try_into().map_err(|_| internal())
+    hash.finish()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -431,9 +463,19 @@ pub fn build_client_crypto(
     let cert = pem_bytes(certfile, cert, cert_unreadable)?;
     let key = pem_bytes(keyfile, key, key_unreadable)?;
     let (cacerts, cert, key) = (cacerts.as_deref(), cert.as_deref(), key.as_deref());
+    let system_roots = (cert_hashes.is_empty() && verify == VerifyMode::Peer && cacerts.is_none())
+        .then(system_roots)
+        .transpose()?;
 
     let fingerprint = if let Some(store) = session_store {
-        let fp = client_config_fingerprint(verify, cert_hashes, cacerts, cert, key)?;
+        let fp = client_config_fingerprint(
+            verify,
+            cert_hashes,
+            cacerts,
+            system_roots.as_ref(),
+            cert,
+            key,
+        )?;
         if let Some(cached) = store.configs.lock().unwrap().get(&fp) {
             let mut cfg = cached.clone();
             cfg.enable_early_data = early_data;
@@ -506,9 +548,10 @@ pub fn build_client_crypto(
             )
         }
         VerifyMode::Peer => {
-            let roots = match cacerts {
-                Some(pem) => parse_roots(pem)?,
-                None => system_roots()?,
+            let roots = match (cacerts, system_roots) {
+                (Some(pem), _) => parse_roots(pem)?,
+                (None, Some(roots)) => roots.store,
+                (None, None) => return Err(internal().into()),
             };
             finish(builder.with_root_certificates(roots))
         }
@@ -520,4 +563,37 @@ pub fn peer_certs(c: &Connection) -> Vec<Vec<u8>> {
         .and_then(|id| id.downcast::<Vec<CertificateDer<'static>>>().ok())
         .map(|certs| certs.into_iter().map(|c| c.as_ref().to_vec()).collect())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configurations_are_kept_apart_by_what_they_trust() {
+        let roots = |names: &[&str]| {
+            let anchors = names.iter().map(|name| rustls::pki_types::TrustAnchor {
+                subject: name.as_bytes().to_vec().into(),
+                subject_public_key_info: b"key".as_slice().into(),
+                name_constraints: None,
+            });
+            Roots::new(RootCertStore::from_iter(anchors)).unwrap()
+        };
+        let fingerprint = |pins: &[ByteBuf], cacerts: Option<&[u8]>, roots: Option<Roots>| {
+            let peer = VerifyMode::Peer;
+            client_config_fingerprint(peer, pins, cacerts, roots.as_ref(), None, None).unwrap()
+        };
+        let both = fingerprint(&[], None, Some(roots(&["a", "b"])));
+        assert_eq!(both, fingerprint(&[], None, Some(roots(&["a", "b"]))));
+        let others = [
+            fingerprint(&[], None, Some(roots(&["a"]))),
+            fingerprint(&[], None, None),
+            fingerprint(&[], Some(b""), None),
+            fingerprint(&[ByteBuf(vec![1; 32])], None, None),
+        ];
+        for (index, other) in others.iter().enumerate() {
+            assert_ne!(&both, other);
+            assert!(!others[index + 1..].contains(other));
+        }
+    }
 }

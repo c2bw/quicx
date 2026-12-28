@@ -32,6 +32,7 @@ defmodule Quicx.Soak.Server do
         {:ok, "c"} -> exit(:crashed_on_purpose)
         # Leaves the writer blocked for a while.
         {:ok, "n"} -> Process.sleep(200) && Quicx.stop_sending(stream, 7)
+        {:ok, "s"} -> Quicx.stop_sending(stream, 9)
         _ -> :ok
       end
 
@@ -51,7 +52,7 @@ end
 defmodule Quicx.Soak.Client do
   @moduledoc false
   @scenarios ~w(short streams large datagrams active crash abandon untrusted
-                resume shared unanswered blocked listener)a
+                resume shared unanswered blocked stopped limited listener)a
 
   def scenarios, do: @scenarios
 
@@ -165,6 +166,35 @@ defmodule Quicx.Soak.Client do
     {:error, :timeout} = Quicx.connect("127.0.0.1", env.silent, opts)
   end
 
+  # The peer stops a stream that may already have been delivered.
+  def stopped(env) do
+    with_connection(env, fn conn ->
+      {:ok, s} = Quicx.open_stream(conn, :bidi)
+      :ok = Quicx.setopts(s, notify_stop: true)
+      :ok = Quicx.send(s, "s", fin: true)
+
+      receive do
+        {:quicx, ^s, {:stopped, 9}} -> :ok
+      after
+        30_000 -> exit(:no_stop)
+      end
+
+      # Leaves a notification armed.
+      {:ok, idle} = Quicx.open_stream(conn, :bidi)
+      :ok = Quicx.setopts(idle, notify_stop: true)
+    end)
+  end
+
+  # The server allows one unidirectional stream, and many bidirectional ones.
+  def limited(env) do
+    with_connection(env, fn conn ->
+      {:ok, first} = Quicx.open_stream(conn, :uni)
+      {:error, :timeout} = Quicx.open_stream(conn, :uni, 50)
+      echo(conn, 100)
+      :ok = Quicx.reset(first, 0)
+    end)
+  end
+
   def blocked(env) do
     with_connection(env, fn conn ->
       {:ok, s} = Quicx.open_stream(conn, :bidi)
@@ -262,7 +292,8 @@ defmodule Quicx.Soak do
   end
 
   def listener(ctx, opts \\ []) do
-    [port: 0, handler: Quicx.Soak.Server, early_data: true, transport: ctx.server] ++ opts
+    transport = ctx.server ++ [max_uni_streams: 1]
+    [port: 0, handler: Quicx.Soak.Server, early_data: true, transport: transport] ++ opts
   end
 
   def count(key), do: :ets.update_counter(__MODULE__, key, 1, {key, 0})

@@ -238,23 +238,29 @@ fn address_for(local: IpAddr, addr: SocketAddr) -> SocketAddr {
     }
 }
 
+/// Alternates between IPv4 and IPv6. The system sorts addresses by how well it
+/// can reach them, so its first one decides which family goes first. Loopback
+/// names start with IPv4, because listeners bind to that by default.
 fn interleave_families(addrs: Vec<SocketAddr>, limit: usize) -> Vec<SocketAddr> {
-    let mut v4 = Vec::new();
-    let mut v6 = Vec::new();
+    let loopback = addrs.iter().all(|addr| addr.ip().is_loopback());
+    let v4_first = loopback || addrs.first().is_some_and(SocketAddr::is_ipv4);
+    let mut preferred = Vec::new();
+    let mut other = Vec::new();
     for addr in addrs {
-        if addr.is_ipv4() {
-            if !v4.contains(&addr) {
-                v4.push(addr);
-            }
-        } else if !v6.contains(&addr) {
-            v6.push(addr);
+        let family = if addr.is_ipv4() == v4_first {
+            &mut preferred
+        } else {
+            &mut other
+        };
+        if !family.contains(&addr) {
+            family.push(addr);
         }
     }
-    let mut out = Vec::with_capacity(limit.min(v4.len() + v6.len()));
-    let mut i4 = v4.into_iter();
-    let mut i6 = v6.into_iter();
+    let mut out = Vec::with_capacity(limit.min(preferred.len() + other.len()));
+    let mut preferred = preferred.into_iter();
+    let mut other = other.into_iter();
     while out.len() < limit {
-        match (i4.next(), i6.next()) {
+        match (preferred.next(), other.next()) {
             (Some(a), Some(b)) => {
                 out.push(a);
                 if out.len() < limit {
@@ -455,6 +461,22 @@ pub async fn wait_handshake(h: &Handle) -> Outcome {
     Ok(Value::Bool(accepted))
 }
 
+/// `input` is the length of the label in one byte, the label and the context.
+pub fn export_key(h: &Handle, input: &[u8], len: usize) -> Outcome {
+    let conn = h.conn()?;
+    if let Some(err) = conn.close_reason() {
+        return Err(err.into());
+    }
+    let (label, context) = input
+        .split_first()
+        .and_then(|(size, rest)| rest.split_at_checked((*size).into()))
+        .ok_or_else(invalid_options)?;
+    let mut key = vec![0; len];
+    conn.export_keying_material(&mut key, label, context)
+        .map_err(|_| unsupported())?;
+    Ok(Value::Bytes(key.into()))
+}
+
 pub fn handshake(e: quinn::ConnectionError) -> Failure {
     // Peers can also fail a handshake without a TLS alert, e.g. by refusing it.
     match CloseInfo::from(e.clone()) {
@@ -493,17 +515,25 @@ pub fn protocol(c: &Connection) -> Result<Vec<u8>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]
-    fn interleave_families_alternates_v4_and_v6() {
-        let v4_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4433);
-        let v4_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), 4433);
-        let v6_a = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 4433);
-        let v6_b = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 2)), 4433);
+    fn families_alternate_in_the_order_of_the_system() {
+        let [v4_a, v4_b, v6_a, v6_b, v4_local, v6_local] = [
+            "192.0.2.1:1",
+            "192.0.2.2:1",
+            "[2001:db8::1]:1",
+            "[2001:db8::2]:1",
+            "127.0.0.1:1",
+            "[::1]:1",
+        ]
+        .map(|addr| addr.parse::<SocketAddr>().unwrap());
 
         let ordered = interleave_families(vec![v4_a, v4_a, v4_b, v6_a, v6_b], 4);
         assert_eq!(ordered, vec![v4_a, v6_a, v4_b, v6_b]);
+        let ordered = interleave_families(vec![v6_a, v6_b, v4_a], 4);
+        assert_eq!(ordered, vec![v6_a, v4_a, v6_b]);
+        let ordered = interleave_families(vec![v6_local, v4_local], 4);
+        assert_eq!(ordered, vec![v4_local, v6_local]);
     }
 
     #[test]

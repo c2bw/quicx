@@ -144,7 +144,7 @@ defmodule Quicx.PaddingTest do
     {:ok, e} = Quicx.listen(0, Keyword.merge(ctx.server, [alpn: ["doq"]] ++ server_opts))
     {:ok, {_, port}} = Quicx.sockname(e)
     test = self()
-    # Earlier connections may still send, for example when they are garbage collected.
+    # Earlier connections may still send.
     current = make_ref()
     Process.put(:current, current)
     key = ctx.test

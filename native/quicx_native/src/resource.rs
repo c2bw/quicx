@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Weak};
 static SOCKETS: LazyLock<Mutex<HashMap<usize, Weak<Kind>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-const ABANDONED_GRACE: Duration = Duration::from_secs(5);
+const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
 pub fn close_sockets() {
     let sockets = std::mem::take(&mut *SOCKETS.lock().unwrap());
@@ -19,22 +19,19 @@ pub fn close_sockets() {
         }
     }
 }
-/// Closes a connection that became unreachable, after a bounded wait for its
-/// finished streams. The bound matters: a peer that never reads must not be able
-/// to keep it open.
-fn abandon(conn: Connection, deliveries: TaskTracker, code: u64) {
-    let close = move |conn: Connection| {
-        closing::prepare(&conn);
-        conn.close(VarInt::from_u64(code).unwrap_or_default(), b"");
-    };
-    match runtime::worker() {
-        Some(pool) if !deliveries.is_empty() => {
-            pool.spawn(async move {
-                let _ = tokio::time::timeout(ABANDONED_GRACE, deliveries.wait()).await;
-                close(conn);
-            });
+/// Holds a handle until it is closed, which its owner's exit also does. Without
+/// this, garbage collection could close a socket or connection that is in use.
+/// Connections that ended by themselves are let go, so none pile up.
+async fn hold(h: Handle) {
+    let ended = async {
+        match h.conn() {
+            Ok(conn) => drop(conn.closed().await),
+            Err(_) => std::future::pending().await,
         }
-        _ => close(conn),
+    };
+    tokio::select! {
+        _ = h.stop.cancelled() => (),
+        _ = ended => ()
     }
 }
 /// Keeps a connection whose endpoint is closing until it has heard so. Quinn
@@ -42,7 +39,7 @@ fn abandon(conn: Connection, deliveries: TaskTracker, code: u64) {
 fn await_close(conn: Connection) {
     if let Some(pool) = runtime::worker() {
         pool.spawn(async move {
-            let _ = tokio::time::timeout(ABANDONED_GRACE, conn.closed()).await;
+            let _ = tokio::time::timeout(CLOSE_GRACE, conn.closed()).await;
         });
     }
 }
@@ -54,7 +51,12 @@ impl Drop for State {
             if self.stop.is_cancelled() {
                 await_close(conn.clone());
             } else {
-                abandon(conn.clone(), self.deliveries.clone(), self.cfg.exit_code);
+                // Its owner was gone before it could be handed over.
+                closing::prepare(conn);
+                conn.close(
+                    VarInt::from_u64(self.cfg.exit_code).unwrap_or_default(),
+                    b"",
+                );
             }
         }
         if self.parent_handle_ref.is_none() {
@@ -181,6 +183,11 @@ impl State {
         {
             let mut lock = h.owner.lock().unwrap();
             *lock = Some((pid, h.monitor(None, &pid).ok_or_else(invalid_owner)?));
+        }
+        // Streams are left out. Dropping one resets it, so that a peer never waits
+        // for the rest of a stream that nobody will finish.
+        if !matches!(h.kind.as_ref(), Kind::Channel(_)) {
+            tokio::spawn(hold(h.clone()));
         }
         if h.parent_handle_ref.is_none() {
             SOCKETS

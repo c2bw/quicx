@@ -51,7 +51,6 @@ defmodule Quicx.DeliveryTest do
     :ok = Quicx.stop_sending(b, 9)
     assert {:error, {:stopped, 9}} = Quicx.wait_delivered(blocked, 2_000)
     assert_receive {:quicx_reply, ^ref, {:error, {:partial, _, {:stopped, 9}}}}, 1_000
-    # Also keeps the server side from being garbage collected before this point.
     for h <- [c, s], do: :ok = Quicx.close(h)
   end
 
@@ -76,16 +75,27 @@ defmodule Quicx.DeliveryTest do
     assert {:error, _} = Quicx.drain(c, 1_000)
   end
 
-  test "a connection nobody holds any more still delivers finished streams", ctx do
+  test "a connection whose handle is unused still delivers and stays open", ctx do
     {:ok, e} = Quicx.listen(0, ctx.server)
     {:ok, {_, port}} = Quicx.sockname(e)
     relay = Quicx.Relay.start(port, 20)
     opts = ctx.client ++ [server_name: "localhost"]
-    send_and_forget(relay, opts)
+    parent = self()
+
+    owner =
+      spawn(fn ->
+        send_and_forget(relay, opts)
+        :erlang.garbage_collect()
+        send(parent, :collected)
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive :collected, 5_000
     {:ok, s} = Quicx.accept(e)
-    :erlang.garbage_collect()
     {:ok, b} = Quicx.accept_stream(s)
     assert {:eof, @size} = drain(b)
+    assert {:error, :timeout} = Quicx.wait_closed(s, 200)
+    Process.exit(owner, :kill)
     assert {:ok, {:peer_closed, 0, ""}} = Quicx.wait_closed(s, 1_000)
     :ok = Quicx.close(e)
   end

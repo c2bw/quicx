@@ -54,6 +54,49 @@ defmodule Quicx.ListenerTest do
     assert_receive {:DOWN, ^ref, :process, ^next, _}, 1000
   end
 
+  test "replacing an acceptor of a full listener keeps the limit and the listener" do
+    ctx = Quicx.Pair.setup()
+
+    listener =
+      start_supervised!(
+        {Quicx.Listener,
+         port: 0,
+         acceptors: 2,
+         max_connections: 1,
+         handler: __MODULE__,
+         handler_arg: self(),
+         transport: ctx.server}
+      )
+
+    {:ok, {_, port}} = Quicx.Listener.sockname(listener)
+    assert {:ok, %{connections: 0, completed: 0}} = Quicx.Listener.stats(listener)
+    {:ok, c} = Quicx.connect("localhost", port, ctx.client)
+    assert_receive {:handler, handler}, 2_000
+    assert {:ok, %{connections: 1, completed: 1}} = Quicx.Listener.stats(listener)
+
+    # While the listener is held up, the other acceptor could take the free place.
+    [acceptor | _] = Map.values(:sys.get_state(listener).acceptors)
+    ref = Process.monitor(acceptor)
+    :sys.suspend(listener)
+    Process.exit(acceptor, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}, 1_000
+
+    case Quicx.connect("localhost", port, ctx.client) do
+      {:ok, extra} -> assert {:ok, {:peer_closed, 2, _}} = Quicx.wait_closed(extra, 2_000)
+      error -> assert error == {:error, {:peer_closed, 2}}
+    end
+
+    refute_received {:handler, _}
+    :sys.resume(listener)
+    assert map_size(:sys.get_state(listener).acceptors) == 2
+    assert {:ok, nil} = Quicx.close_reason(c)
+
+    ref = Process.monitor(handler)
+    send(handler, :stop)
+    assert_receive {:DOWN, ^ref, _, _, _}, 2_000
+    assert {:ok, %{connections: 0}} = Quicx.Listener.stats(listener)
+  end
+
   test "bounded telemetry" do
     ctx = Quicx.Pair.setup()
     {_e, c, s} = Quicx.Pair.pair(ctx)

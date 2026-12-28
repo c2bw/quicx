@@ -52,6 +52,7 @@ struct Capabilities {
     migration: bool,
     qlog: bool,
     padding: bool,
+    keying_material: bool,
     congestion_controls: Vec<Atom>,
 }
 #[rustler::nif]
@@ -71,6 +72,7 @@ fn capabilities() -> Capabilities {
         migration: true,
         qlog: true,
         padding: true,
+        keying_material: true,
         congestion_controls: vec![cubic(), bbr(), new_reno()],
     }
 }
@@ -156,6 +158,7 @@ enum Op {
     Accept,
     AcceptEarly,
     WaitHandshake,
+    ExportKey,
     Migrate,
     ReloadCerts,
     StopAccepting,
@@ -216,6 +219,11 @@ impl Job {
                     .with(|reason| endpoint::stop_accepting(&h, code, reason))
             }
             Op::WaitHandshake => endpoint::wait_handshake(&h).await,
+            Op::ExportKey => {
+                let len = self.arg as usize;
+                endpoint::wait_handshake(&h).await?;
+                self.data.with(|input| endpoint::export_key(&h, input, len))
+            }
             Op::OpenUni | Op::OpenBidi | Op::AcceptStream => {
                 stream::open(&h, self.op, self.caller).await
             }

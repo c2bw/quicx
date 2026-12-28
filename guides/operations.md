@@ -16,11 +16,11 @@ A failed handshake, such as a rejected client certificate, makes one `accept/2` 
 
 Listeners under the same supervisor need different names or ports, because the child ID is the `:name`, or else derived from the port.
 
-`stats/1` on a listener, or `Quicx.Listener.stats/1`, counts completed, failed, timed out, refused and retried handshakes. `Quicx.Listener` also emits these as a `[:quicx, :listener, :stats]` telemetry event every 10 seconds (`:stats_interval`). Rising `refused` or `retried` counts mean the backlog is filling up, from an attack or because connections are not accepted fast enough.
+`stats/1` on a listener, or `Quicx.Listener.stats/1`, counts completed, failed, timed out, refused and retried handshakes. `Quicx.Listener` adds `connections`, the number of handlers running now, to compare with `:max_connections`. It also emits all of these as a `[:quicx, :listener, :stats]` telemetry event every 10 seconds (`:stats_interval`). Rising `refused` or `retried` counts mean the backlog is filling up, from an attack or because connections are not accepted fast enough.
 
 ## Connecting
 
-`connect/3` creates a UDP socket per connection. `open_client/1` with `connect/4` shares one socket between connections. Hosts can be names, numeric addresses or address tuples such as `{127, 0, 0, 1}`. `:ip` options accept tuples too. When a name resolves to IPv4 and IPv6 addresses, Quicx races them with a 250 ms stagger.
+`connect/3` creates a UDP socket per connection. `open_client/1` with `connect/4` shares one socket between connections. Hosts can be names, numeric addresses or address tuples such as `{127, 0, 0, 1}`. `:ip` options accept tuples too. When a name resolves to IPv4 and IPv6 addresses, Quicx starts with the one your system prefers and adds one of the other kind every 250 ms until one answers. Names for the local machine, such as `localhost`, start with IPv4.
 
 `migrate/2` moves a standalone client connection, or a shared client endpoint and all its connections, to a new local socket without interrupting streams. A socket can only move within IPv4 or within IPv6. Anything else returns `{:error, :address_family}`. Servers follow clients whose address changes automatically.
 
@@ -53,13 +53,21 @@ Set `verify_client: :required` or `:optional` on the listener, with `:cacertfile
 
 ### Session resumption and 0-RTT
 
-Create a `Quicx.new_session_store/1` on the client and pass it as `:session_store` to resume sessions. The store keeps sessions for different trust settings and client certificates apart, based on the contents of the files, so a rotated `:cacertfile` takes effect on the next connection. Changes to the system's trusted roots are only seen by a new store.
+Create a `Quicx.new_session_store/1` on the client and pass it as `:session_store` to resume sessions. The store keeps sessions for different trust settings and client certificates apart, based on the contents of the files, so a rotated `:cacertfile` takes effect on the next connection. The same goes for the system's trusted roots, whose changes can take a minute to be noticed.
 
 To send data before the handshake completes, also set `early_data: true` on the listener, connect with `connect_0rtt/3,4` and accept with `accept_0rtt/2`. Session tickets are single-use.
 
 * **Early data can be replayed.** Never use it for operations that are unsafe to repeat.
 * `wait_handshake/2` returns whether the server accepted early data. If not, streams opened early fail with `{:error, :zero_rtt_rejected}`, and new streams work normally.
 * On a listener that verifies clients, whether `:required` or `:optional`, `accept_0rtt/2` waits for the handshake, so your code never runs before the client's certificate has been checked. Early data is still delivered, after that point.
+
+### Exporting key material
+
+`export_keying_material/4` derives bytes that both ends of a connection share and nobody else can compute (RFC 8446, section 7.5). Protocols use it to tie a login or token to one connection:
+
+```elixir
+{:ok, key} = Quicx.export_keying_material(conn, "EXPORTER-my-app", "", 32)
+```
 
 ## Settings and limits
 
@@ -154,7 +162,9 @@ What a peer can make you hold is limited per connection, so limit the number of 
 
 ## Ownership and delivery
 
-The caller that creates or accepts a handle owns it. Keep the resource reachable. A stream retains its connection, and accepted connections retain their listener. The client connection retains its UDP endpoint. Garbage collection can release unreachable handles. Close explicitly for predictable shutdown.
+The caller that creates or accepts a handle owns it. Listeners, client endpoints and connections stay open until you close them or their owner exits, whether or not your code still uses the handle. A long-lived process that opens connections should therefore close each one. Connections that end by themselves need no close.
+
+Streams are different, because an unfinished stream must not leave its peer waiting:
 
 > #### Finish or reset every stream {: .warning}
 >
@@ -195,7 +205,7 @@ end
 
 ### When owners exit
 
-A stream owner's death resets its stream, unless it was finished, and stops receiving without closing siblings. A connection owner's death closes the connection and its streams at once. A connection whose handle is garbage collected closes too, after waiting up to five seconds for finished streams. Closing a listener closes its sessions. The supervised listener defaults to four acceptors, 1,024 handlers, `early_data: false`, a 5,000 ms `drain_timeout` and a 3,000 ms `shutdown_timeout`. After a handler returns, the listener waits up to `drain_timeout` for its finished streams to be delivered, then closes the connection. After a crash it closes at once. Handlers run as temporary tasks. Acceptor exits trigger replacement. If the endpoint itself is gone, the listener stops with `:endpoint_closed`. When `max_connections` is reached, excess connections are closed and `[:quicx, :listener, :rejected]` is emitted.
+A stream owner's death resets its stream, unless it was finished, and stops receiving without closing siblings. A connection owner's death closes the connection and its streams at once. Closing a listener closes its sessions. The supervised listener defaults to four acceptors, 1,024 handlers, `early_data: false`, a 5,000 ms `drain_timeout` and a 3,000 ms `shutdown_timeout`. After a handler returns, the listener waits up to `drain_timeout` for its finished streams to be delivered, then closes the connection. After a crash it closes at once. Handlers run as temporary tasks. Acceptor exits trigger replacement. If the endpoint itself is gone, the listener stops with `:endpoint_closed`. When `max_connections` is reached, excess connections are closed and `[:quicx, :listener, :rejected]` is emitted.
 
 ### Stopping and close codes
 

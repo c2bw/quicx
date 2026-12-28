@@ -118,7 +118,7 @@ defmodule Quicx.ErgonomicsTest do
     assert_receive {%{completed: 1, failed: 1, pending: 0}, %{listener: :quicx_stats}}, 2_000
     assert {:ok, stats} = Quicx.Listener.stats(listener)
 
-    assert stats ==
+    assert Map.delete(stats, :connections) ==
              %{completed: 1, failed: 1, timed_out: 0, refused: 0, retried: 0, pending: 0}
 
     {:ok, client} = Quicx.open_client()

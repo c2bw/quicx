@@ -92,7 +92,10 @@ defmodule Quicx.Listener do
   @spec sockname(GenServer.server()) :: Quicx.result({:inet.ip_address(), :inet.port_number()})
   def sockname(listener), do: GenServer.call(listener, :sockname)
 
-  @doc "Returns handshake counts. See `Quicx.stats/1`."
+  @doc """
+  Returns the handshake counts of `Quicx.stats/1`, plus `:connections`, the number
+  of handlers running now. At `:max_connections`, new clients are turned away.
+  """
   @spec stats(GenServer.server()) :: Quicx.result(map())
   def stats(listener), do: GenServer.call(listener, :stats)
 
@@ -141,10 +144,13 @@ defmodule Quicx.Listener do
          transport =
            if(early_data, do: Keyword.put_new(transport, :early_data, true), else: transport),
          {:ok, e} <- Quicx.listen(opts[:port], transport),
-         {:ok, sup} <- Task.Supervisor.start_link(max_children: max + n) do
+         # Kept apart, so that acceptors never compete with handlers for a place.
+         {:ok, acceptor_sup} <- Task.Supervisor.start_link(),
+         {:ok, sup} <- Task.Supervisor.start_link(max_children: max) do
       state = %{
         endpoint: e,
         supervisor: sup,
+        acceptor_supervisor: acceptor_sup,
         handler: handler,
         arg: opts[:handler_arg],
         early_data: early_data,
@@ -170,7 +176,7 @@ defmodule Quicx.Listener do
   @impl true
   def handle_call(:sockname, _, state), do: {:reply, Quicx.sockname(state.endpoint), state}
 
-  def handle_call(:stats, _, state), do: {:reply, Quicx.stats(state.endpoint), state}
+  def handle_call(:stats, _, state), do: {:reply, read_stats(state), state}
 
   def handle_call(:endpoint, _, state), do: {:reply, state.endpoint, state}
 
@@ -185,7 +191,7 @@ defmodule Quicx.Listener do
   end
 
   def handle_info(:stats, state) do
-    with {:ok, stats} <- Quicx.stats(state.endpoint) do
+    with {:ok, stats} <- read_stats(state) do
       :telemetry.execute([:quicx, :listener, :stats], stats, %{listener: state.name})
     end
 
@@ -193,23 +199,31 @@ defmodule Quicx.Listener do
     {:noreply, state}
   end
 
-  def handle_info({:EXIT, pid, reason}, %{supervisor: pid} = state), do: {:stop, reason, state}
+  def handle_info(
+        {:EXIT, pid, reason},
+        %{supervisor: sup, acceptor_supervisor: acceptors} = state
+      )
+      when pid in [sup, acceptors],
+      do: {:stop, reason, state}
+
   def handle_info(_, state), do: {:noreply, state}
 
   @impl true
   def terminate(reason, state) do
-    %{endpoint: e, supervisor: sup, codes: codes} = state
+    %{endpoint: e, codes: codes} = state
+    # Acceptors first. One may still be handing over its last connection.
+    sups = Enum.filter([state.acceptor_supervisor, state.supervisor], &Process.alive?/1)
     :atomics.put(state.stopping, 1, 1)
 
-    if graceful?(reason) and Process.alive?(sup) do
+    if graceful?(reason) do
       _ = Quicx.stop_accepting(e, codes.shutdown, @stopping)
-      await_handlers(sup, deadline(state.shutdown_timeout))
+      deadline = deadline(state.shutdown_timeout)
+      Enum.each(sups, &await_children(&1, deadline))
     end
 
     _ = Quicx.close(e, codes.shutdown, @stopping)
-    # Its children are killed, so this is quick.
-    if Process.alive?(sup), do: Supervisor.stop(sup, :shutdown)
-    :ok
+    # Their children are killed, so this is quick.
+    Enum.each(sups, &Supervisor.stop(&1, :shutdown))
   end
 
   defp graceful?(reason), do: reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
@@ -217,17 +231,9 @@ defmodule Quicx.Listener do
   defp deadline(:infinity), do: :infinity
   defp deadline(ms), do: System.monotonic_time(:millisecond) + ms
 
-  # Acceptors are waited for too. One may be handing over its last connection, so
-  # look again once they are gone.
-  defp await_handlers(sup, deadline) do
-    case Task.Supervisor.children(sup) do
-      [] ->
-        :ok
-
-      pids ->
-        refs = Enum.map(pids, &Process.monitor/1)
-        if Enum.all?(refs, &down?(&1, deadline)), do: await_handlers(sup, deadline)
-    end
+  defp await_children(sup, deadline) do
+    refs = sup |> Task.Supervisor.children() |> Enum.map(&Process.monitor/1)
+    Enum.all?(refs, &down?(&1, deadline))
   end
 
   defp down?(ref, deadline) do
@@ -253,6 +259,12 @@ defmodule Quicx.Listener do
     end
   end
 
+  defp read_stats(%{endpoint: e, supervisor: sup}) do
+    with {:ok, stats} <- Quicx.stats(e) do
+      {:ok, Map.put(stats, :connections, DynamicSupervisor.count_children(sup).active)}
+    end
+  end
+
   defp valid_interval?(ms), do: is_nil(ms) or (is_integer(ms) and ms in 1..4_294_967_295)
 
   defp schedule_stats(%{stats_interval: nil}), do: :ok
@@ -263,7 +275,9 @@ defmodule Quicx.Listener do
     serve = Map.take(state, [:handler, :arg, :drain_timeout, :codes, :stopping])
 
     {:ok, pid} =
-      Task.Supervisor.start_child(sup, fn -> accept_loop(e, sup, serve, early_data) end,
+      Task.Supervisor.start_child(
+        state.acceptor_supervisor,
+        fn -> accept_loop(e, sup, serve, early_data) end,
         shutdown: :brutal_kill
       )
 

@@ -52,7 +52,7 @@ The default suite also forwards UDP packets through an in-process proxy that dro
 
 ## Soak test
 
-`bench/soak.exs` mixes long-lived connections with short ones, large and reset streams, datagrams, crashing handlers, killed clients, rejected certificates, 0-RTT, migrations, blocked writers and listener restarts. Half of the traffic uses `padding`. It fails if memory, sockets, threads, processes or pending calls keep growing, if anything remains after traffic stops, if an operation gets stuck, or if a long-lived connection breaks.
+`bench/soak.exs` mixes long-lived connections with short ones, large and reset streams, datagrams, crashing handlers, killed clients, rejected certificates, 0-RTT, migrations, blocked writers, stopped streams, stream limits and listener restarts. Half of the traffic uses `padding`. It fails if memory, sockets, threads, processes or pending calls keep growing, if anything remains after traffic stops, if an operation gets stuck, or if a long-lived connection breaks.
 
 Run the **Soak test** workflow by hand for five hours on x86_64 Linux, ARM64 Linux and macOS, or run it locally for any number of seconds:
 
