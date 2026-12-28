@@ -107,7 +107,8 @@ defmodule Quicx.Soak.Client do
   def crash(env) do
     with_connection(env, fn conn ->
       {:ok, s} = Quicx.open_stream(conn, :bidi)
-      _ = Quicx.send(s, "c")
+      # Finished, or collecting the unused handle could reset it before it is read.
+      _ = Quicx.send(s, "c", fin: true)
       {:ok, {:peer_closed, 1, _}} = Quicx.wait_closed(conn, 30_000)
     end)
   end
