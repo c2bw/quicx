@@ -60,4 +60,18 @@ Run the **Soak test** workflow by hand for five hours on x86_64 Linux, ARM64 Lin
 MIX_ENV=prod QUICX_BUILD=true mix run bench/soak.exs 3600 tmp/soak.csv
 ```
 
-No 24-hour soak has been completed. Long-duration resource growth, migration and wide-area network performance remain unverified.
+Five-hour runs on GitHub's hosted runners on 27 December 2026 passed on all three platforms. They used version 0.1.0 plus the soak test itself, before `padding` was added. The clients and the server shared one VM.
+
+| Platform | Operations | Failures | Memory, mean of first and last half hour | Highest |
+| --- | ---: | ---: | ---: | ---: |
+| Linux x86_64 | 8,158,836 | 0 | 237 → 235 MB | 294 MB |
+| Linux ARM64 | 8,899,133 | 0 | 239 → 277 MB | 297 MB |
+| macOS ARM64 | 6,798,571 | 0 | 175 → 218 MB | 238 MB |
+
+Sockets, threads, processes and pending calls stayed level. The memory allocated by the BEAM also stayed level, so the growth on ARM64 Linux and macOS was in native memory.
+
+Part of that growth is expected. Quinn reuses the receive buffers of finished streams and keeps their size until the connection closes, so long-lived connections that receive large streams hold more over time. The amount levels off, because `max_streams` limits how many buffers there are. In a heavy test on x86_64 Linux, where half of the streams carried 1 MB, each connection kept about 3 MB with the default of 128 streams and 0.4 MB with a limit of 8.
+
+On x86_64 and ARM64 Linux, native memory in use stayed level for every kind of short-lived connection in the soak test.
+
+No 24-hour soak has been completed, and wide-area network performance remains unverified.

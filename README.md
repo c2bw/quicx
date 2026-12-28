@@ -194,7 +194,7 @@ The [operations guide](guides/operations.md) covers every option, ownership rule
 ## Status and limitations
 
 * Quicx is a young 0.x library, and minor releases may change the API. Changes are listed in the [changelog](CHANGELOG.md).
-* It is tested against [aioquic](https://github.com/aiortc/aioquic) and MoQ Lite as independent peers, and under simulated loss and reordering. Long soak tests and wide-area performance have not been measured. See the [measurements](guides/measurements.md).
+* It is tested against [aioquic](https://github.com/aiortc/aioquic) and MoQ Lite as independent peers, and under simulated loss and reordering. Five-hour soak tests on x86_64 Linux, ARM64 Linux and macOS finished without a failed operation, though memory rose slowly on macOS. Longer runs and wide-area performance have not been measured. See the [measurements](guides/measurements.md).
 * There are no precompiled binaries for Windows or Intel Macs.
 * Hot code upgrades of the native library are not supported. Restart the VM to upgrade.
 

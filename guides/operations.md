@@ -148,6 +148,7 @@ What a peer can make you hold is limited per connection, so limit the number of 
 * `max_uni_streams` and `max_bidi_streams` cap its open streams of each type, and with them the processes you start for them.
 * `connection_window` caps unread data you have received, and separately the unacknowledged data you are sending.
 * A blocked write keeps up to 64 KiB more, plus a reference to your own binary.
+* Receive buffers are reused within a connection and keep the size they grew to until it closes. After many large streams this can hold a few megabytes per connection at the default limits. Lower `max_streams` to reduce it.
 
 `send/3` takes `iodata()` of any size. Metadata queries such as `sockname/1`, `peername/1` and `stats/1` run directly in the NIF.
 
