@@ -117,6 +117,7 @@ Every UDP datagram sent after the handshake then has a payload of exactly this m
 * **Direction:** each side only pads what it sends. Set the option on both to cover both directions.
 * **Choosing a size:** every QUIC path carries 1,200 bytes. Larger sizes are more efficient for bulk data, but they also apply to the handshake, so connections fail on paths that cannot carry them. MTU discovery is off while padding is on.
 * **Packets that cannot reach the size:** if the peer accepts only smaller datagrams, they are padded to its limit.
+* **Address changes:** when a client moves to a new address, the packets that check the old and new paths can be 1,200 bytes even if you chose a larger size. They carry no application data.
 * **Long messages** take several datagrams, so their number still shows the approximate length.
 * **Coalescing:** the size applies to the whole datagram. Streams written together can share one, and it is padded once. Handshake packets in front of application data count towards it. Datagrams with only handshake packets are not padded further.
 * **Application datagrams** (`send_datagram/2`) are padded too, and cannot be larger than the size allows.

@@ -144,12 +144,15 @@ defmodule Quicx.PaddingTest do
     {:ok, e} = Quicx.listen(0, Keyword.merge(ctx.server, [alpn: ["doq"]] ++ server_opts))
     {:ok, {_, port}} = Quicx.sockname(e)
     test = self()
+    # Earlier connections may still send, for example when they are garbage collected.
+    current = make_ref()
+    Process.put(:current, current)
     key = ctx.test
 
     relay =
       Quicx.Relay.start(port, 1, fn from, <<long::1, _::bits>> = data ->
         # Only packets with a short header are sent after the handshake.
-        if long == 0, do: send(test, {:sent, from, byte_size(data)})
+        if long == 0, do: send(test, {:sent, current, from, byte_size(data)})
         not (long == 0 and from == :persistent_term.get(key, nil))
       end)
 
@@ -191,8 +194,10 @@ defmodule Quicx.PaddingTest do
 
   # Collects datagrams until none has been sent for a while.
   defp settle(acc \\ %{server: [], client: []}) do
+    current = Process.get(:current)
+
     receive do
-      {:sent, from, size} -> settle(Map.update!(acc, from, &[size | &1]))
+      {:sent, ^current, from, size} -> settle(Map.update!(acc, from, &[size | &1]))
     after
       200 -> acc
     end
