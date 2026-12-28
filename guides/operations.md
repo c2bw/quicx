@@ -68,7 +68,9 @@ Options are keyword lists. Unknown or repeated keys fail validation. These setti
 | Option | Default | Meaning |
 | --- | ---: | --- |
 | timeout | 5,000 | Creation deadline in ms, including DNS and TLS configuration |
-| max_streams | 128 | Incoming concurrent limit per direction, 0 to 65,535 |
+| max_streams | 128 | How many streams of each type the peer may have open at once, 0 to 65,535 |
+| max_uni_streams | `max_streams` | The same limit for unidirectional streams only |
+| max_bidi_streams | `max_streams` | The same limit for bidirectional streams only |
 | stream_window | 1,250,000 | Per-stream receive credit in bytes, 1 KiB to 64 MiB |
 | connection_window | 4,194,304 | Aggregate receive window and send window in bytes, 1 KiB to 256 MiB |
 | max_idle_timeout | 30,000 | Transport idle timeout in ms (`0..4_294_967_295` or `:infinity`) |
@@ -143,7 +145,7 @@ Waiting costs no shared capacity. Any number of processes can wait in `recv/3`, 
 
 What a peer can make you hold is limited per connection, so limit the number of connections too (`:max_connections` on `Quicx.Listener`):
 
-* `max_streams` caps its open streams in each direction, and with them the processes you start for them.
+* `max_uni_streams` and `max_bidi_streams` cap its open streams of each type, and with them the processes you start for them.
 * `connection_window` caps unread data you have received, and separately the unacknowledged data you are sending.
 * A blocked write keeps up to 64 KiB more, plus a reference to your own binary.
 
@@ -172,6 +174,25 @@ end
 ```
 
 Start passive. Each stream chunk or connection `{:datagram, binary}` consumes one credit under `active: :once | 1..65_535`, followed by `{:quicx, handle, :passive}`. On a connection, `active_streams: :once | 1..65_535` independently delivers incoming streams as `{:quicx, conn, {:stream, stream}}` (owned by the connection owner) followed by `{:quicx, conn, :streams_passive}`, and `notify_close: true` delivers a single-shot `{:quicx, conn, {:closed, close_info}}` when the connection closes. Rearm after `:passive` or `:streams_passive`. FIN, reset and errors terminate demand without consuming credit. If the last payload exhausted credit, read or rearm to observe FIN. `setopts/2` accepts several options in one call. Setting `active: false`, `active_streams: false`, or `notify_close: false` cancels delivery. Disarm active delivery and close notifications before transferring ownership with `controlling_process/2`. Local close may silently stop active payload delivery. Avoid concurrent passive and active reads (and avoid passive `accept_stream/2` while `active_streams` is armed). One reader and one writer can run at a time per stream. Competing operations return `:busy`.
+
+### When the peer stops reading
+
+A peer that no longer wants your data calls `stop_sending/2`. Writes then fail with `{:stopped, code}`. To find out while you are not writing, for example to cancel work on a reply, ask for a message:
+
+```elixir
+:ok = Quicx.setopts(stream, notify_stop: true)
+receive do
+  {:quicx, ^stream, {:stopped, code}} -> cancel(code)
+end
+```
+
+* The message arrives once, whether the peer stops before, during or after a write. It also arrives if everything was already delivered, when `wait_delivered/2` returns `:ok`.
+* Turn it on before you finish the stream. A stop that arrived earlier is still reported, unless everything had been delivered by then.
+* There is no message if the stream or connection closes first. Use `notify_close` for that.
+* The stream stays open while this is on, even if you drop its handle. Close it, turn this off, or let its owner exit when you no longer need it. Turn it off before `controlling_process/2`.
+* A peer may not send this once it has received everything. Quicx does, unless the application has already read to the end.
+
+### When owners exit
 
 A stream owner's death resets its stream, unless it was finished, and stops receiving without closing siblings. A connection owner's death closes the connection and its streams at once. A connection whose handle is garbage collected closes too, after waiting up to five seconds for finished streams. Closing a listener closes its sessions. The supervised listener defaults to four acceptors, 1,024 handlers, `early_data: false`, a 5,000 ms `drain_timeout` and a 3,000 ms `shutdown_timeout`. After a handler returns, the listener waits up to `drain_timeout` for its finished streams to be delivered, then closes the connection. After a crash it closes at once. Handlers run as temporary tasks. Acceptor exits trigger replacement. If the endpoint itself is gone, the listener stops with `:endpoint_closed`. When `max_connections` is reached, excess connections are closed and `[:quicx, :listener, :rejected]` is emitted.
 

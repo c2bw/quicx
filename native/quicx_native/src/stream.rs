@@ -1,4 +1,5 @@
 use super::*;
+use crate::stops::Watch;
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,6 +54,27 @@ impl Stream {
             Err(StoppedError::ZeroRttRejected) => Err(zero_rtt_rejected().into()),
             Err(StoppedError::ConnectionLost(e)) => Err(e.into()),
         }
+    }
+    /// Waits until the peer stops this stream, whether or not it was finished.
+    /// Returns `None` if that can no longer happen.
+    pub async fn stopped(&self, watch: &mut Watch) -> Option<u64> {
+        let known = async {
+            let stopped = self.tx.as_ref()?.lock().await.stopped();
+            match stopped.await {
+                Ok(Some(code)) => Some(code.into_inner()),
+                // Quinn reports nothing more after delivery.
+                Ok(None) => std::future::pending().await,
+                Err(_) => None,
+            }
+        };
+        tokio::select! {
+            biased;
+            code = watch.code() => code,
+            code = known => code
+        }
+    }
+    pub fn writable(&self) -> bool {
+        self.tx.is_some()
     }
     pub fn readable(&self) -> bool {
         self.rx.is_some()

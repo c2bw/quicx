@@ -11,6 +11,8 @@ defmodule Quicx.Options do
     exit_code: 0,
     chunk_size: 65536,
     max_streams: 128,
+    max_uni_streams: nil,
+    max_bidi_streams: nil,
     stream_window: 1_250_000,
     connection_window: 4_194_304,
     max_idle_timeout: 30_000,
@@ -46,7 +48,8 @@ defmodule Quicx.Options do
     sndbuf: 2_097_152,
     exit_code: 0,
     chunk_size: 65536,
-    max_streams: 128,
+    max_uni_streams: 128,
+    max_bidi_streams: 128,
     stream_window: 1_250_000,
     connection_window: 4_194_304,
     max_idle_timeout: 30_000,
@@ -104,7 +107,7 @@ defmodule Quicx.Options do
     with true <- is_integer(port) and port in 0..65535 and (role == :listen or port > 0),
          true <- unique_keyword?(opts),
          {:ok, opts} <- Keyword.validate(opts, defaults ++ @common),
-         m = Map.new(opts, &normalize/1),
+         m = opts |> Map.new(&normalize/1) |> stream_limits(),
          true <- valid?(m),
          {:ok, sni_certs} <- validate_sni(Map.get(m, :sni_certs, [])),
          true <- valid_role?(role, host, m) do
@@ -253,12 +256,21 @@ defmodule Quicx.Options do
   defp demand_op(:connection, {:notify_close, on}) when is_boolean(on),
     do: {:notify_close, if(on, do: 1, else: 0)}
 
+  defp demand_op(:stream, {:notify_stop, on}) when is_boolean(on),
+    do: {:notify_stop, if(on, do: 1, else: 0)}
+
   defp demand_op(_, _), do: :error
 
   defp credit(op, false), do: {op, 0}
   defp credit(op, :once), do: {op, 1}
   defp credit(op, n) when n in 1..65_535, do: {op, n}
   defp credit(_, _), do: :error
+
+  defp stream_limits(m) do
+    for key <- [:max_uni_streams, :max_bidi_streams], is_nil(m[key]), reduce: m do
+      m -> %{m | key => m.max_streams}
+    end
+  end
 
   defp normalize({:ip, ip}), do: {:ip, address(ip)}
   defp normalize(option), do: option
@@ -288,7 +300,8 @@ defmodule Quicx.Options do
       is_integer(m.qlog_max_bytes) and m.qlog_max_bytes in 1024..1_099_511_627_776 and
       is_integer(m.qlog_max_files) and m.qlog_max_files in 1..100_000 and
       m.chunk_size in 1..65536 and
-      m.max_streams in 0..65535 and m.stream_window in 1024..67_108_864 and
+      Enum.all?([m.max_streams, m.max_uni_streams, m.max_bidi_streams], &(&1 in 0..65535)) and
+      m.stream_window in 1024..67_108_864 and
       m.connection_window in 1024..268_435_456 and m.datagram_buffer in 1..16_777_216 and
       valid_buffers?(m) and code?(m.exit_code) and
       is_list(m.alpn) and length(m.alpn) in 1..32 and

@@ -40,8 +40,8 @@ pub async fn create(job: &mut Job) -> Outcome {
             let flag = closing.clone();
             let (server, addr, resolver, per_peer) = runtime::blocking(Blocking::Tls, move || {
                 let (server, addr, resolver) = c.server(&flag)?;
-                let per_peer = PerPeer::new(server.clone(), c, flag)?;
-                Ok::<_, Failure>((server, addr, resolver, per_peer))
+                let per_peer = PerPeer::new(server, c, flag)?;
+                Ok::<_, Failure>((per_peer.shared(), addr, resolver, per_peer))
             })
             .await
             .ok_or_else(internal)??;
@@ -487,10 +487,7 @@ pub async fn accept(h: &Handle, pid: LocalPid, zero_rtt: bool) -> Outcome {
 }
 
 pub fn protocol(c: &Connection) -> Result<Vec<u8>, Failure> {
-    c.handshake_data()
-        .and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
-        .and_then(|d| d.protocol)
-        .ok_or_else(|| Failure::Tls(no_application_protocol()))
+    session::protocol(c).ok_or_else(|| Failure::Tls(no_application_protocol()))
 }
 
 #[cfg(test)]

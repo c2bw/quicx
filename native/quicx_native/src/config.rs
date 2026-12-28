@@ -1,6 +1,6 @@
 use super::*;
 use closing::{Closing, ExemptFactory};
-use padding::{LoneAcks, Tracked};
+use padding::LoneAcks;
 use quinn::{
     ClientConfig, IdleTimeout, QlogStream, ServerConfig, TransportConfig,
     congestion::{BbrConfig, ControllerFactory, CubicConfig, NewRenoConfig},
@@ -10,6 +10,7 @@ use quinn::{
     },
 };
 use rustls::{KeyLog, KeyLogFile};
+use session::Watched;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -70,7 +71,8 @@ pub struct Config {
     /// Sent to peers when a connection's owner exits without closing it.
     pub exit_code: u64,
     pub chunk_size: usize,
-    max_streams: u16,
+    max_uni_streams: u16,
+    max_bidi_streams: u16,
     stream_window: u32,
     connection_window: u32,
     max_idle_timeout: Option<u32>,
@@ -147,8 +149,8 @@ impl Config {
         lone_acks: Arc<LoneAcks>,
     ) -> Arc<TransportConfig> {
         let mut t = TransportConfig::default();
-        t.max_concurrent_uni_streams(self.max_streams.into())
-            .max_concurrent_bidi_streams(self.max_streams.into())
+        t.max_concurrent_uni_streams(self.max_uni_streams.into())
+            .max_concurrent_bidi_streams(self.max_bidi_streams.into())
             .stream_receive_window(self.stream_window.into())
             .receive_window(self.connection_window.into())
             .send_window(self.connection_window.into())
@@ -283,13 +285,10 @@ impl<T> PerPeer<T> {
 impl PerPeer<Arc<dyn crypto::ClientConfig>> {
     pub fn config(&self, peer: SocketAddr) -> ClientConfig {
         let lone_acks = Arc::<LoneAcks>::default();
-        let mut tls = self.base.clone();
-        if self.cfg.padding.is_some() {
-            tls = Arc::new(Tracked {
-                inner: tls,
-                lone_acks: lone_acks.clone(),
-            });
-        }
+        let tls = Arc::new(Watched {
+            inner: self.base.clone(),
+            lone_acks: self.cfg.padding.map(|_| lone_acks.clone()),
+        });
         let log = self.log("client", peer);
         let mut config = ClientConfig::new(tls);
         config.transport_config(self.cfg.transport(log, &self.closing, lone_acks));
@@ -298,20 +297,28 @@ impl PerPeer<Arc<dyn crypto::ClientConfig>> {
 }
 
 impl PerPeer<ServerConfig> {
-    /// `None` keeps the endpoint's shared configuration.
+    /// For all connections that don't need a configuration of their own.
+    pub fn shared(&self) -> ServerConfig {
+        self.watched(None)
+    }
+
+    fn watched(&self, lone_acks: Option<Arc<LoneAcks>>) -> ServerConfig {
+        let mut config = self.base.clone();
+        config.crypto = Arc::new(Watched {
+            inner: config.crypto,
+            lone_acks,
+        });
+        config
+    }
+
+    /// `None` keeps the shared configuration.
     pub fn config(&self, peer: SocketAddr) -> Option<Arc<ServerConfig>> {
         let log = self.log("server", peer);
         if log.is_none() && self.cfg.padding.is_none() {
             return None;
         }
         let lone_acks = Arc::<LoneAcks>::default();
-        let mut config = self.base.clone();
-        if self.cfg.padding.is_some() {
-            config.crypto = Arc::new(Tracked {
-                inner: config.crypto,
-                lone_acks: lone_acks.clone(),
-            });
-        }
+        let mut config = self.watched(self.cfg.padding.map(|_| lone_acks.clone()));
         config.transport_config(self.cfg.transport(log, &self.closing, lone_acks));
         Some(Arc::new(config))
     }

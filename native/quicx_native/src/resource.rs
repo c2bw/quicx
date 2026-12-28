@@ -99,7 +99,9 @@ pub struct State {
     pub delivery: Mutex<()>,
     pub active: Mutex<Option<Token>>,
     pub active_streams: Mutex<Option<Token>>,
-    pub close_notify: Mutex<Option<Token>>,
+    /// Armed while the owner waits for a connection to close, or for the peer to
+    /// stop a stream.
+    pub notify: Mutex<Option<Token>>,
     pub full: std::sync::atomic::AtomicU64,
     pub reader: Arc<Semaphore>,
     pub stream_reader: Arc<Semaphore>,
@@ -168,7 +170,7 @@ impl State {
             delivery: Mutex::new(()),
             active: Mutex::new(None),
             active_streams: Mutex::new(None),
-            close_notify: Mutex::new(None),
+            notify: Mutex::new(None),
             full: Default::default(),
             reader: Arc::new(Semaphore::new(1)),
             stream_reader: Arc::new(Semaphore::new(1)),
@@ -209,6 +211,9 @@ impl State {
         self.addr
     }
 
+    pub fn parent(&self) -> Option<&Handle> {
+        self.parent_handle_ref.as_ref()
+    }
     pub fn conn(&self) -> Result<&Connection, Atom> {
         match self.kind.as_ref() {
             Kind::Session(c, _, _) => Ok(c),
@@ -255,7 +260,7 @@ pub fn transfer(h: &Handle, from: LocalPid, to: LocalPid) -> Outcome {
     if h.reader.available_permits() == 0
         || h.writer.available_permits() == 0
         || h.stream_reader.available_permits() == 0
-        || h.close_notify.lock().unwrap().is_some()
+        || h.notify.lock().unwrap().is_some()
     {
         return Err(busy().into());
     }

@@ -74,6 +74,47 @@ pub async fn set_streams(h: &Handle, pid: LocalPid, credit: i64) -> Outcome {
     Ok(Value::Ok)
 }
 
+/// Arms or cancels the one notification this handle can have.
+fn arm(h: &Handle, root: &Token, enable: bool) -> Option<Token> {
+    let mut armed = h.notify.lock().unwrap();
+    if !enable {
+        if let Some(token) = armed.take() {
+            token.cancel();
+        }
+        return None;
+    }
+    if armed.is_some() {
+        return None;
+    }
+    let token = root.child_token();
+    *armed = Some(token.clone());
+    Some(token)
+}
+
+enum Notice {
+    Closed(CloseInfo),
+    Stopped(u64),
+}
+
+/// Sends an armed notification, or just disarms it if there is no event.
+fn fire(h: &Handle, pid: LocalPid, token: &Token, notice: Option<Notice>) {
+    // Held while sending, so that nothing arrives after it was cancelled.
+    let _delivery = h.delivery.lock().unwrap();
+    if token.is_cancelled() {
+        return;
+    }
+    h.notify.lock().unwrap().take();
+    if let Some(notice) = notice {
+        let _ = OwnedEnv::new().send_and_clear(&pid, |e| {
+            let event = match &notice {
+                Notice::Closed(info) => (closed(), close_info(e, info)).encode(e),
+                Notice::Stopped(code) => (stopped(), *code).encode(e),
+            };
+            (quicx(), handle_term(e, h), event).encode(e)
+        });
+    }
+}
+
 pub fn set_close_notify(h: &Handle, pid: LocalPid, root: &Token, enable: bool) -> Outcome {
     let _delivery = h.delivery.lock().unwrap();
     let owner = h.owner.lock().unwrap();
@@ -81,18 +122,9 @@ pub fn set_close_notify(h: &Handle, pid: LocalPid, root: &Token, enable: bool) -
         return Err(not_owner().into());
     }
     let conn = h.conn()?.clone();
-    let mut guard = h.close_notify.lock().unwrap();
-    if !enable {
-        if let Some(token) = guard.take() {
-            token.cancel();
-        }
+    let Some(token) = arm(h, root, enable) else {
         return Ok(Value::Ok);
-    }
-    if guard.is_some() {
-        return Ok(Value::Ok);
-    }
-    let token = root.child_token();
-    *guard = Some(token.clone());
+    };
     let handle = h.clone();
     tokio::spawn(async move {
         let err = tokio::select! {
@@ -100,28 +132,40 @@ pub fn set_close_notify(h: &Handle, pid: LocalPid, root: &Token, enable: bool) -
             _ = token.cancelled() => return,
             err = conn.closed() => err
         };
-        let info: CloseInfo = err.into();
-        let should_send = {
-            let _delivery = handle.delivery.lock().unwrap();
-            let mut active = handle.close_notify.lock().unwrap();
-            if active.is_some() && !token.is_cancelled() {
-                active.take();
-                true
-            } else {
-                false
-            }
+        fire(&handle, pid, &token, Some(Notice::Closed(err.into())));
+    });
+    Ok(Value::Ok)
+}
+
+pub fn set_stop_notify(h: &Handle, pid: LocalPid, enable: bool) -> Outcome {
+    let _delivery = h.delivery.lock().unwrap();
+    let owner = h.owner.lock().unwrap();
+    if owner.is_none_or(|(p, _)| p != pid) {
+        return Err(not_owner().into());
+    }
+    let (Kind::Channel(s), Some(parent)) = (h.kind.as_ref(), h.parent()) else {
+        return Err(invalid_handle().into());
+    };
+    if !s.writable() {
+        return Err(wrong_direction().into());
+    }
+    let conn = parent.conn()?.clone();
+    let stops = session::stops(&conn).ok_or_else(internal)?;
+    let Some(token) = arm(h, &h.stop, enable) else {
+        return Ok(Value::Ok);
+    };
+    // From here on no packet is missed. Earlier ones are known to Quinn.
+    let mut watch = stops.watch(s.id.into());
+    let (handle, s) = (h.clone(), s.clone());
+    tokio::spawn(async move {
+        let code = tokio::select! {
+            biased;
+            _ = token.cancelled() => return,
+            code = s.stopped(&mut watch) => code,
+            _ = conn.closed() => None
         };
-        if should_send {
-            let mut env = OwnedEnv::new();
-            let _ = env.send_and_clear(&pid, |e| {
-                (
-                    quicx(),
-                    handle_term(e, &handle),
-                    (closed(), close_info(e, &info)),
-                )
-                    .encode(e)
-            });
-        }
+        drop(watch);
+        fire(&handle, pid, &token, code.map(Notice::Stopped));
     });
     Ok(Value::Ok)
 }

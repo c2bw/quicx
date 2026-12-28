@@ -312,7 +312,8 @@ defmodule Quicx do
   This confirms that the peer's QUIC stack received the data, not that its
   application read it. Use a reply in your own protocol to confirm that. Returns
   `{:error, {:stopped, code}}` if the peer stopped reading, and does not return
-  `:ok` before the stream has been finished.
+  `:ok` before the stream has been finished. To hear about a peer that stops
+  after that, use `notify_stop` in `setopts/2`.
   """
   @spec wait_delivered(Stream.t(), timeout()) :: status()
   def wait_delivered(s, t \\ @default), do: call(:wait_delivered, s, t)
@@ -353,6 +354,9 @@ defmodule Quicx do
     connection owner) followed by `:streams_passive`.
   * `notify_close: true | false` (connection only) — single-shot close
     notification `{:quicx, conn, {:closed, close_info}}`.
+  * `notify_stop: true | false` (stream only) — single-shot notification
+    `{:quicx, stream, {:stopped, code}}` when the peer calls `stop_sending/2`,
+    even after everything was delivered. Turn it on before you finish the stream.
 
   An invalid list changes nothing. Valid options are applied in the order given,
   stopping at the first error, such as `:busy` for demand that is already armed.

@@ -5,13 +5,16 @@ mod datagram;
 mod demand;
 mod endpoint;
 mod event;
+mod frames;
 mod padding;
 mod payload;
 mod qlog;
 mod resource;
 mod runtime;
+mod session;
 mod socket;
 mod stats;
+mod stops;
 mod stream;
 mod tls;
 use config::Config;
@@ -130,6 +133,7 @@ enum Op {
     Active,
     ActiveStreams,
     NotifyClose,
+    NotifyStop,
     Stats,
     SendDatagram,
     RecvDatagram,
@@ -250,6 +254,7 @@ impl Job {
             Op::Active => demand::set(&h, self.caller, self.arg).await,
             Op::ActiveStreams => demand::set_streams(&h, self.caller, self.arg).await,
             Op::NotifyClose => demand::set_close_notify(&h, self.caller, &self.root, self.arg != 0),
+            Op::NotifyStop => demand::set_stop_notify(&h, self.caller, self.arg != 0),
             Op::SendDatagram => datagram::send(&h, self.data.with(<[u8]>::to_vec)).await,
             Op::RecvDatagram => datagram::read(&h).await,
             Op::Transfer => transfer(&h, self.caller, self.target),

@@ -26,6 +26,33 @@ defmodule Quicx.StreamTest do
     assert {:ok, _} = Quicx.open_stream(c, :uni)
   end
 
+  test "each direction can have its own limit", ctx do
+    open = fn c, type, n -> for _ <- 1..n, do: {:ok, _} = Quicx.open_stream(c, type, 1_000) end
+
+    for {opts, uni, bidi} <- [
+          {[max_uni_streams: 0, max_bidi_streams: 2], 0, 2},
+          {[max_streams: 3, max_uni_streams: 1], 1, 3},
+          {[max_streams: 1, max_bidi_streams: 2], 1, 2}
+        ] do
+      # Each side sets what the other may open.
+      {e, c, s} = pair(ctx, opts, max_bidi_streams: 0, max_uni_streams: 1)
+      kept = [if(uni > 0, do: open.(c, :uni, uni)), open.(c, :bidi, bidi), open.(s, :uni, 1)]
+      assert {:error, :timeout} = Quicx.open_stream(c, :uni, 30)
+      assert {:error, :timeout} = Quicx.open_stream(c, :bidi, 30)
+      assert {:error, :timeout} = Quicx.open_stream(s, :uni, 30)
+      assert {:error, :timeout} = Quicx.open_stream(s, :bidi, 30)
+      assert length(kept) == 3
+      for h <- [c, s, e], do: :ok = Quicx.close(h)
+    end
+
+    for bad <- [-1, 65_536, :infinity, 1.0], key <- [:max_uni_streams, :max_bidi_streams] do
+      assert {:error, :invalid_options} = Quicx.listen(0, ctx.server ++ [{key, bad}])
+
+      assert {:error, :invalid_options} =
+               Quicx.connect("localhost", 1, ctx.client ++ [{key, bad}])
+    end
+  end
+
   test "iodata sends, combined fin option and validation", ctx do
     {_e, c, s} = pair(ctx)
 

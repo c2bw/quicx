@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* Added `notify_stop` to `setopts/2`, which sends `{:quicx, stream, {:stopped, code}}` when the peer stops reading a stream. Unlike `wait_delivered/2`, it also reports a peer that stops after everything was delivered.
+* Added `max_uni_streams` and `max_bidi_streams` to limit each type of stream separately. Both default to `max_streams`.
+* Fixed a `notify_close` message that could still arrive just after turning it off.
+
 ## 0.1.1 — 2026-12-28
 
 * Added `padding` to send every packet with application data at one size, which hides the length of short messages. It uses QUIC PADDING frames and is off by default.
